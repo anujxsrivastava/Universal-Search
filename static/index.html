@@ -23,6 +23,9 @@
         <button class="chip" data-type="document">Documents</button>
         <label class="inline">From <input type="date" id="dateFrom"></label>
         <label class="inline">To <input type="date" id="dateTo"></label>
+        <select id="scope" aria-label="Search in folder" title="Show only files from one scanned folder">
+          <option value="">All folders</option>
+        </select>
         <select id="mode" aria-label="Search mode" hidden>
           <option value="auto">Text and meaning</option>
           <option value="keyword">Text only</option>
@@ -57,8 +60,25 @@
         <button id="rescanAllBtn" class="secondary">Rescan all</button>
       </div>
       <p id="status" class="status"></p>
-      <p class="status">Supported: images (JPG, PNG, WebP, BMP, GIF, TIFF), PDF, TXT, MD, DOCX. Not yet: HEIC, DOC, XLSX, PPTX. Text in images is read in English.</p>
+      <p class="status">Supported: images (JPG, PNG, WebP, BMP, GIF, TIFF; HEIC needs pillow-heif), PDF, TXT, MD, DOCX, XLSX, PPTX. Not yet: DOC, XLS, PPT. Text in images is read in English.</p>
       <div id="roots" class="roots"></div>
+
+      <div class="settings">
+        <strong>Skip folders</strong>
+        <p class="status">Leave out folders you do not want searched, by name (for example node_modules) or by full path. Files already indexed there are removed from the index; your files are never touched.</p>
+        <div class="row">
+          <input id="excludeInput" type="text" placeholder="node_modules   or   D:\Downloads\my-project">
+          <button id="excludeAdd" class="secondary">Skip this folder</button>
+        </div>
+        <div id="excludes" class="chips"></div>
+        <div class="row autoscan">
+          <label class="inline"><input type="checkbox" id="autoEnabled"> Rescan folders automatically every</label>
+          <input id="autoMinutes" type="number" min="1" max="1440" value="10" aria-label="Minutes between rescans">
+          <span class="status">minutes</span>
+          <button id="autoSave" class="secondary">Save</button>
+        </div>
+        <p id="autoStatus" class="status"></p>
+      </div>
 
       <div class="row between index-head">
         <strong>Indexing</strong>

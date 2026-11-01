@@ -85,3 +85,12 @@ button.danger-btn { color:#d92d20; border-color:#d92d20; }
 #semBar { height:100%; width:0; background:var(--accent); transition:width .4s; }
 .badge.meaning { color:var(--accent); border-color:var(--accent); }
 .semantic { margin-top:6px; }
+
+/* ---- folder scope, skip rules, auto-rescan ---- */
+.settings { margin-top:16px; padding-top:14px; border-top:1px solid var(--border); }
+.chips { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+.chipx { display:inline-flex; align-items:center; gap:6px; padding:3px 4px 3px 10px; border:1px solid var(--border); border-radius:999px; font-size:12px; background:var(--bg); }
+.chipx button { padding:0 7px; border-radius:999px; background:transparent; color:var(--muted); font-size:14px; line-height:1.4; }
+.autoscan { align-items:center; margin-top:10px; }
+.autoscan input[type=number] { width:5.5rem; padding:6px 8px; border:1px solid var(--border); border-radius:8px; background:var(--bg); color:var(--text); }
+#scope { max-width:260px; }

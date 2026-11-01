@@ -6,9 +6,9 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
 
-IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tiff", ".heic"}
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tiff", ".heic", ".heif"}
 PDF_EXT = {".pdf"}
-DOC_EXT = {".txt", ".md", ".docx"}
+DOC_EXT = {".txt", ".md", ".docx", ".xlsx", ".pptx"}
 
 SUPPORTED = IMAGE_EXT | PDF_EXT | DOC_EXT
 
@@ -55,13 +55,35 @@ class ScanResult:
     failed_dirs: list[str] = field(default_factory=list)
 
 
-def scan_folder(root: str | Path) -> ScanResult:
-    """Recursively scan `root` and return supported files. Never modifies files."""
+def split_exclude(exclude) -> tuple[set[str], tuple[str, ...]]:
+    """Skip rules: a plain name (node_modules) matches any folder with that name; a path matches that folder."""
+    names: set[str] = set()
+    prefixes: list[str] = []
+    for entry in exclude or ():
+        entry = entry.strip()
+        if not entry:
+            continue
+        if any(c in entry for c in "\\/:"):
+            prefixes.append(path_key(entry).rstrip(os.sep) + os.sep)
+        else:
+            names.add(entry.lower())
+    return names, tuple(prefixes)
+
+
+def scan_folder(root: str | Path, exclude=()) -> ScanResult:
+    """Recursively scan `root` and return supported files. Never modifies files.
+
+    Skipped: hidden folders, virtual environments, program folders, folders in `exclude`,
+    Office temporary files (~$...) and empty files (they hold nothing to index).
+    """
     root = Path(root).expanduser().resolve()
     if not root.is_dir():
         raise NotADirectoryError(f"Not a folder: {root}")
 
     result = ScanResult(root=str(root))
+    skip_names, skip_paths = split_exclude(exclude)
+    if any(part.lower() in skip_names for part in root.parts) or (path_key(root) + os.sep).startswith(skip_paths):
+        return result  # the scanned folder itself is covered by a skip rule
 
     def on_error(err: OSError) -> None:
         if err.filename:
@@ -74,17 +96,23 @@ def scan_folder(root: str | Path) -> ScanResult:
             continue
         # skip hidden folders and known program/junk folders
         dirnames[:] = [
-            d for d in dirnames if not d.startswith(".") and d.lower() not in SKIP_DIRS
+            d for d in dirnames
+            if not d.startswith(".")
+            and d.lower() not in SKIP_DIRS
+            and d.lower() not in skip_names
+            and not (path_key(os.path.join(dirpath, d)) + os.sep).startswith(skip_paths)
         ]
         for fname in filenames:
             ext = Path(fname).suffix.lower()
-            if ext not in SUPPORTED:
+            if ext not in SUPPORTED or fname.startswith("~$"):
                 continue
             full = Path(dirpath) / fname
             try:
                 st = full.stat()
             except OSError:
                 continue  # unreadable or deleted mid-scan
+            if st.st_size == 0:
+                continue  # an empty file has nothing to index
             result.files.append(
                 FileInfo(
                     path=str(full),

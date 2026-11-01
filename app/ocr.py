@@ -35,6 +35,20 @@ class Engine:
         return self._read(img) or ""
 
 
+def _start_rapidocr(RapidOCR):
+    """Start RapidOCR. OCR_RAPIDOCR_LANG (for example devanagari for Hindi) is optional and experimental:
+    if that language cannot be loaded, the default (English/Chinese) engine is used instead."""
+    lang = os.environ.get("OCR_RAPIDOCR_LANG", "").strip().lower()
+    if lang:
+        try:
+            from rapidocr import LangDet, LangRec
+
+            return RapidOCR(params={"Det.lang_type": LangDet.MULTI, "Rec.lang_type": LangRec(lang)})
+        except Exception:
+            log.warning("RapidOCR language %r could not be loaded; using the default languages", lang)
+    return RapidOCR()
+
+
 def _load_rapidocr() -> Engine | None:
     try:
         import numpy as np
@@ -51,7 +65,7 @@ def _load_rapidocr() -> Engine | None:
         except ImportError:
             from rapidocr import RapidOCR  # newer package
 
-            engine = RapidOCR()
+            engine = _start_rapidocr(RapidOCR)
 
             def read(img):
                 out = engine(np.array(img))

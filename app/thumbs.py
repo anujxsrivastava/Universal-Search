@@ -9,7 +9,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import db
-from .extractors import _prepare_image
+from .extractors import _prepare_image, heic_supported
 
 THUMB_SIZE = 360
 
@@ -29,6 +29,8 @@ def get_thumbnail(row, size: int = THUMB_SIZE) -> Path | None:
     if out.is_file():
         return out
     try:
+        if str(row["path"]).lower().endswith((".heic", ".heif")):
+            heic_supported()  # registers the HEIC reader when pillow-heif is installed
         with Image.open(row["path"]) as img:
             img.draft("RGB", (size * 2, size * 2))  # fast, low-resolution JPEG decode
             img = _prepare_image(img)

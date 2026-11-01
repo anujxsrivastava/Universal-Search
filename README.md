@@ -29,10 +29,17 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 ## Supported files
-- **Images:** JPG, JPEG, PNG, WebP, BMP, GIF, TIFF (text is read with OCR; HEIC is listed but not read yet).
+- **Images:** JPG, JPEG, PNG, WebP, BMP, GIF, TIFF. Text in them is read with OCR. HEIC/HEIF needs one extra package: `pip install -r requirements-heic.txt`.
 - **PDFs:** text PDFs and scanned PDFs (scanned pages need an OCR engine).
-- **Documents:** TXT, Markdown, DOCX.
-- **Not supported yet:** DOC, XLSX, PPTX, e-mail, chat apps, and text in non-Latin scripts such as Hindi (the OCR models read English).
+- **Documents:** TXT, Markdown, DOCX, **XLSX** (all sheets, cell text and numbers) and **PPTX** (slides and speaker notes).
+- **Not supported:** old binary DOC, XLS and PPT (save them as DOCX, XLSX or PPTX), e-mail, chat apps. Password-protected Office files cannot be read.
+- **Never indexed:** empty files, Office temporary files (`~$...`), hidden folders, virtual environments, `node_modules` and similar program folders.
+- **Languages:** text in images is read in English by default. For Hindi (Devanagari) there are two options: set `OCR_RAPIDOCR_LANG=devanagari` (experimental; if that model cannot load, the app quietly keeps the default), or install Tesseract with the Hindi data file and set `OCR_ENGINE=tesseract` and `OCR_LANG=eng+hin`. Neither has been tested with real Hindi pages yet, so check a Hindi screenshot with the **Text** button first.
+
+## Folders, scope and skip rules
+- The **folder menu** next to the filters limits results to one scanned folder. Scanning a folder switches it to that folder; choose *All folders* to search everything again.
+- **Skip folders** (in *Folders and indexing*): add a folder name (`node_modules`) or a full path (`D:\Downloads\my-project`). Matching folders are left out of every scan, and anything already indexed there is removed from the index right away. A rule applies to any folder with that name anywhere in the path. Removing a rule does not bring files back until you rescan.
+- **Automatic rescan** (on by default, every 10 minutes while the app is open): finds new, changed and deleted files in every available folder. Change or turn it off in the same section.
 
 ## Searching
 Type in the search box; results update as you type.
@@ -90,7 +97,7 @@ Optional environment variables: `OCR_ENGINE` (`rapidocr` or `tesseract`), `TESSE
 - A rescan adds new files, updates changed ones (size or modified time differs) and removes deleted ones. Repeated scans never create duplicates.
 - If a folder can't be read (permissions, unplugged drive), its files are left in the index instead of being removed.
 - After a scan, a background worker extracts text from every new or changed file. Cheap files (text, DOCX) go first, images last. Use **Pause** to stop it; it resumes where it left off.
-- File statuses: `waiting`, `text ready`, `failed`, `needs OCR` (no OCR engine installed), `skipped` (for example HEIC). The **Text** button on a card shows what was extracted.
+- File statuses: `waiting`, `text ready`, `failed`, `needs OCR` (no OCR engine installed), `skipped` (the file is not valid for its type, for example a fake or corrupt PDF or image, or HEIC without `pillow-heif`; the **Text** button shows the reason). The **Text** button on a card shows what was extracted.
 - If a file changes while it is being processed it is processed again, so stale text is never kept.
 - Python virtual environments, `site-packages`, `node_modules` and similar folders are skipped.
 - Search uses SQLite FTS5 (included with Python from python.org). Existing indexes upgrade automatically on first start.

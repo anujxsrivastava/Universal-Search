@@ -2,10 +2,11 @@
 
 Run bound to 127.0.0.1 only; nothing leaves the machine.
 Milestone 2: files are stored in SQLite and rescans are incremental.
-Milestone 3: background text extraction (text, DOCX, PDF) and OCR (images, scanned PDFs).
+Milestone 3: background text extraction (text, DOCX, XLSX, PPTX, PDF) and OCR (images, scanned PDFs).
 Milestone 4: ranked keyword/phrase search with filters, snippets, thumbnails.
 Milestone 5: retries, index reset, folder management, missing-file handling.
 Milestone 6: semantic image search (find photos by what they show), combined with keyword search.
+Extras: results can be limited to one folder, folders can be skipped, folders are rescanned automatically.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import logging
 import os
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
@@ -21,21 +23,65 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import db, search, semantic, thumbs
-from .indexer import forget_folder, sync_folder
+from .autoscan import AutoScanner
+from .indexer import forget_excluded, forget_folder, sync_folder
 from .scanner import scan_folder
 from .worker import IndexWorker, retry_failed
+
+log = logging.getLogger("universal_search")
+
+
+class _QuietStatusLogs(logging.Filter):
+    """The page polls two status endpoints every second or two while indexing; keep them out of the log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return "/api/index/status" not in msg and "/api/semantic/status" not in msg
+
+
+logging.getLogger("uvicorn.access").addFilter(_QuietStatusLogs())
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
-log = logging.getLogger("universal_search")
-app = FastAPI(title="AI Universal Personal Search")
 worker = IndexWorker()
 semantic_worker = semantic.SemanticWorker(busy=lambda: worker.running)  # waits while OCR/text work runs
+DEFAULT_AUTOSCAN = {"enabled": True, "minutes": 10}
+
+
+def _autoscan_settings() -> tuple[bool, float]:
+    with db.connect() as conn:
+        s = db.get_setting(conn, "autoscan", DEFAULT_AUTOSCAN)
+    return bool(s.get("enabled")), float(s.get("minutes", 10)) * 60
+
+
+autoscanner = AutoScanner(run=lambda: _rescan_all(), load=_autoscan_settings)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    autoscanner.start()
+    try:
+        yield
+    finally:
+        autoscanner.stop()
+
+
+app = FastAPI(title="AI Universal Personal Search", lifespan=lifespan)
 
 
 class ScanRequest(BaseModel):
     folder: str
+
+
+class ExcludeRequest(BaseModel):
+    add: str | None = None
+    remove: str | None = None
+
+
+class AutoScanRequest(BaseModel):
+    enabled: bool
+    minutes: int
 
 
 def _indexed_file(path: str, must_exist: bool = True):
@@ -52,15 +98,39 @@ def _indexed_file(path: str, must_exist: bool = True):
     return row
 
 
-def _scan_and_sync(folder: str) -> dict:
+def _excluded() -> list[str]:
+    with db.connect() as conn:
+        return list(db.get_setting(conn, "exclude", []))
+
+
+def _scan_and_sync(folder: str, exclude: list[str] | None = None) -> dict:
     try:
-        result = scan_folder(folder)
+        result = scan_folder(folder, _excluded() if exclude is None else exclude)
     except (NotADirectoryError, OSError) as e:
         raise HTTPException(status_code=400, detail=str(e))
     with db.connect() as conn:
         summary = sync_folder(conn, result)
         thumbs.cleanup(conn)  # drop previews of files that were removed or changed
     return summary
+
+
+def _rescan_all() -> list[dict]:
+    """Rescan every known folder. Folders that are unavailable (unplugged drive) are left untouched."""
+    with db.connect() as conn:
+        roots = db.list_roots(conn)
+    exclude = _excluded()
+    out = []
+    for r in roots:
+        if not os.path.isdir(r["path"]):
+            out.append({"root": r["path"], "unavailable": True})
+            continue
+        try:
+            out.append(_scan_and_sync(r["path"], exclude))
+        except HTTPException as e:
+            out.append({"root": r["path"], "error": e.detail})
+    worker.start()
+    semantic_worker.start()
+    return out
 
 
 @app.post("/api/scan")
@@ -73,21 +143,7 @@ def api_scan(req: ScanRequest):
 
 @app.post("/api/rescan")
 def api_rescan():
-    """Rescan every known folder. Folders that are unavailable (unplugged drive) are left untouched."""
-    with db.connect() as conn:
-        roots = db.list_roots(conn)
-    out = []
-    for r in roots:
-        if not os.path.isdir(r["path"]):
-            out.append({"root": r["path"], "unavailable": True})
-            continue
-        try:
-            out.append(_scan_and_sync(r["path"]))
-        except HTTPException as e:
-            out.append({"root": r["path"], "error": e.detail})
-    worker.start()
-    semantic_worker.start()
-    return {"roots": out}
+    return {"roots": _rescan_all()}
 
 
 @app.get("/api/roots")
@@ -108,6 +164,43 @@ def api_roots_remove(req: ScanRequest):
     return {"removed": removed}
 
 
+@app.get("/api/settings")
+def api_settings():
+    with db.connect() as conn:
+        exclude = db.get_setting(conn, "exclude", [])
+        auto = db.get_setting(conn, "autoscan", DEFAULT_AUTOSCAN)
+    return {"exclude": exclude, "autoscan": {**DEFAULT_AUTOSCAN, **auto, **autoscanner.status()}}
+
+
+@app.post("/api/settings/exclude")
+def api_settings_exclude(req: ExcludeRequest):
+    """Add or remove a 'skip this folder' rule (a folder name like node_modules, or a full path)."""
+    removed = 0
+    with db.connect() as conn:
+        items = list(db.get_setting(conn, "exclude", []))
+        if req.add is not None:
+            entry = req.add.strip().strip('"')
+            if not entry:
+                raise HTTPException(status_code=400, detail="Enter a folder name or a full path.")
+            if entry.lower() not in (i.lower() for i in items):
+                items.append(entry)
+            removed = forget_excluded(conn, entry)  # files already indexed there leave the index now
+            thumbs.cleanup(conn)
+        if req.remove is not None:
+            items = [i for i in items if i.lower() != req.remove.strip().lower()]
+        db.set_setting(conn, "exclude", items)
+    return {"exclude": items, "removed": removed}
+
+
+@app.post("/api/settings/autoscan")
+def api_settings_autoscan(req: AutoScanRequest):
+    if not 1 <= req.minutes <= 1440:
+        raise HTTPException(status_code=400, detail="Minutes must be between 1 and 1440.")
+    with db.connect() as conn:
+        db.set_setting(conn, "autoscan", {"enabled": req.enabled, "minutes": req.minutes})
+    return {"enabled": req.enabled, "minutes": req.minutes}
+
+
 @app.get("/api/search")
 def api_search(
     q: str = Query("", max_length=300),
@@ -119,6 +212,7 @@ def api_search(
     offset: int = Query(0, ge=0),
     status: str | None = Query(None, pattern="^(pending|done|failed|needs_ocr|skipped)$"),
     mode: str = Query("auto", pattern="^(auto|keyword|semantic)$"),
+    folder: str | None = Query(None, max_length=1000),
 ):
     """Keyword search, optionally combined with search by meaning (images that look like the query)."""
     hits = None
@@ -139,9 +233,13 @@ def api_search(
     try:
         with db.connect() as conn:
             if hits or (mode == "semantic" and hits is not None):
-                result = search.run_hybrid_search(conn, q, hits, mode, type, date_from, date_to, sort, limit, offset, status)
+                result = search.run_hybrid_search(
+                    conn, q, hits, mode, type, date_from, date_to, sort, limit, offset, status, folder=folder
+                )
             else:
-                result = search.run_search(conn, q, type, date_from, date_to, sort, limit, offset, status)
+                result = search.run_search(
+                    conn, q, type, date_from, date_to, sort, limit, offset, status, folder=folder
+                )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     result["semantic_error"] = semantic_error

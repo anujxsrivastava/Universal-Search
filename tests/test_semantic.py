@@ -19,7 +19,7 @@ if HAVE_NUMPY:
 
 from PIL import Image  # noqa: E402
 
-from app import db, semantic  # noqa: E402
+from app import db, extractors, semantic  # noqa: E402
 from app.indexer import sync_folder  # noqa: E402
 from app.scanner import scan_folder  # noqa: E402
 from app.search import MARK_START, run_hybrid_search, run_search  # noqa: E402
@@ -338,6 +338,9 @@ class DownloadTests(Base):
 class EmbeddingStoreTests(Base):
     def setUp(self):
         super().setUp()
+        heic = mock.patch.object(extractors, "heic_supported", return_value=False)
+        heic.start()
+        self.addCleanup(heic.stop)
         self.image("red.png", "red")
         self.image("reddish.png", "reddish")
         self.image("green.png", "green")
@@ -348,15 +351,16 @@ class EmbeddingStoreTests(Base):
         self.scan()
 
     def test_only_images_are_embedded_and_bad_files_are_recorded_not_retried(self):
-        self.assertEqual(self.embed(), {"embedded": 4, "failed": 2})
+        self.assertEqual(self.embed(), {"embedded": 4, "failed": 2})  # (both bad files are reported as failed here)
         self.assertEqual(self.embed(), {"embedded": 0, "failed": 0})  # nothing left, no retry loop
         with db.connect() as conn:
             c = semantic.counts(conn, "fake-1")
             errors = {r["name"]: r["error"] for r in conn.execute(
                 "SELECT f.name, e.error FROM embeddings e JOIN files f ON f.id = e.file_id WHERE e.vector IS NULL")}
-        self.assertEqual(c, {"images": 6, "embedded": 4, "failed": 2, "skipped": 0})
+        # the HEIC photo can be fixed by installing a package (failed); the broken image never can (unreadable)
+        self.assertEqual(c, {"images": 6, "embedded": 4, "failed": 1, "unreadable": 1, "skipped": 0})
         self.assertIn("HEIC", errors["phone.heic"])
-        self.assertTrue(errors["broken.png"])
+        self.assertTrue(errors["broken.png"].startswith("unreadable: "))
 
     def test_query_ranks_matches_and_drops_the_rest(self):
         self.embed()
@@ -403,8 +407,8 @@ class EmbeddingStoreTests(Base):
     def test_retry_failed_requeues_only_failures(self):
         self.embed()
         with db.connect() as conn:
-            self.assertEqual(semantic.retry_failed(conn), 2)
-        self.assertEqual(self.embed(), {"embedded": 0, "failed": 2})
+            self.assertEqual(semantic.retry_failed(conn), 1)  # only the HEIC photo; the broken image stays unreadable
+        self.assertEqual(self.embed(), {"embedded": 0, "failed": 1})
 
     def test_new_images_are_picked_up_by_the_cached_matrix(self):
         self.embed()
@@ -428,7 +432,7 @@ class EmbeddingStoreTests(Base):
                 break
             time.sleep(0.05)
         st = w.status()
-        self.assertEqual((st["running"], st["embedded"], st["failed"], st["images"]), (False, 4, 2, 6))
+        self.assertEqual((st["running"], st["embedded"], st["failed"], st["unreadable"], st["images"]), (False, 4, 1, 1, 6))
 
     def test_pause_stops_the_worker_without_losing_work(self):
         semantic.set_embedder(FakeEmbedder())
@@ -556,7 +560,7 @@ class ApiSearchTests(Base):
 
     def call(self, q="red", mode="auto"):
         return self.main.api_search(q=q, type=None, date_from=None, date_to=None, sort="relevance",
-                                    limit=20, offset=0, status=None, mode=mode)
+                                    limit=20, offset=0, status=None, mode=mode, folder=None)
 
     def test_meaning_and_keyword_results_are_combined(self):
         res = self.call()

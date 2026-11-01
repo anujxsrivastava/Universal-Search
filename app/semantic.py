@@ -391,8 +391,9 @@ def counts(conn, model: str) -> dict:
     ).fetchone()[0]
     base = "SELECT COUNT(*) FROM embeddings e JOIN files f ON f.id = e.file_id WHERE e.model = ? AND e.mtime_ns = f.mtime_ns"
     embedded = conn.execute(base + " AND e.vector IS NOT NULL", (model,)).fetchone()[0]
-    failed = conn.execute(base + " AND e.vector IS NULL", (model,)).fetchone()[0]
-    return {"images": images, "embedded": embedded, "failed": failed, "skipped": skipped}
+    failed = conn.execute(base + " AND e.vector IS NULL AND e.error NOT LIKE 'unreadable:%'", (model,)).fetchone()[0]
+    unreadable = conn.execute(base + " AND e.vector IS NULL AND e.error LIKE 'unreadable:%'", (model,)).fetchone()[0]
+    return {"images": images, "embedded": embedded, "failed": failed, "unreadable": unreadable, "skipped": skipped}
 
 
 _cache: dict = {"key": None, "ids": None, "mat": None}
@@ -448,22 +449,28 @@ def query_hits(conn, text: str, embedder=None, limit: int | None = None) -> list
 # ====================================================================================
 
 BATCH = 16
+UNREADABLE = "unreadable: "  # error prefix for files that are not valid images; retrying cannot help
 
 
 def embed_one(conn, embedder, row) -> bool:
     """Embed one image row. Always records the outcome, so a bad file is not retried in a loop."""
-    from PIL import Image
+    from PIL import Image, UnidentifiedImageError
 
+    from . import extractors
     from .extractors import _prepare_image
 
     try:
-        if row["ext"].lower() == ".heic":
-            raise ValueError("HEIC images are not supported yet")
+        if row["ext"].lower() in (".heic", ".heif") and not extractors.heic_supported():
+            raise ValueError("HEIC images need an extra package: pip install pillow-heif")
         with Image.open(row["path"]) as img:
             img.draft("RGB", (448, 448))  # fast low-resolution JPEG decode
             img = _prepare_image(img)
         store_embedding(conn, row["id"], embedder.model_id, row["mtime_ns"], embedder.embed_image(img))
         return True
+    except UnidentifiedImageError:
+        store_embedding(conn, row["id"], embedder.model_id, row["mtime_ns"], None,
+                        f"{UNREADABLE}not a readable image (empty, corrupt or not really an image)")
+        return False
     except Exception as e:
         store_embedding(conn, row["id"], embedder.model_id, row["mtime_ns"], None, f"{type(e).__name__}: {e}"[:300])
         return False
@@ -501,7 +508,7 @@ def embed_pending(stop: threading.Event | None = None, on_file=None, embedder=No
 
 def retry_failed(conn) -> int:
     with conn:
-        cur = conn.execute("DELETE FROM embeddings WHERE vector IS NULL")
+        cur = conn.execute("DELETE FROM embeddings WHERE vector IS NULL AND error NOT LIKE 'unreadable:%'")
     return cur.rowcount
 
 

@@ -7,6 +7,7 @@ import threading
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -127,9 +128,20 @@ class ExtractorTests(unittest.TestCase):
         Image.new("RGB", (20, 20)).save(self.dir / "a.png")
         self.assertTrue(extractors.extract(str(self.dir / "a.png"), "image", ".png", None).needs_ocr)
 
-    def test_heic_is_skipped(self):
-        with self.assertRaises(extractors.Skipped):
-            extractors.extract("x.heic", "image", ".heic", FakeEngine())
+    def test_a_file_that_is_not_really_an_image_is_skipped_with_a_reason(self):
+        (self.dir / "fake.png").write_bytes(b"27 bytes of nothing useful")
+        with self.assertRaisesRegex(extractors.Unreadable, "not a readable image"):
+            extractors.extract(str(self.dir / "fake.png"), "image", ".png", FakeEngine())
+
+    def test_a_fake_pdf_is_skipped_with_a_reason(self):
+        (self.dir / "bill.pdf").write_bytes(b"dummy pdf content, 27 b")
+        with self.assertRaisesRegex(extractors.Unreadable, "PDF could not be opened"):
+            extractors.extract(str(self.dir / "bill.pdf"), "pdf", ".pdf", None)
+
+    def test_heic_is_skipped_without_the_optional_package(self):
+        with mock.patch.object(extractors, "heic_supported", return_value=False):
+            with self.assertRaisesRegex(extractors.Skipped, "pillow-heif"):
+                extractors.extract("x.heic", "image", ".heic", FakeEngine())
 
     def test_real_tesseract_reads_an_image(self):
         engine = ocr._load_tesseract()
@@ -163,6 +175,9 @@ class ExtractorTests(unittest.TestCase):
 
 class WorkerTests(unittest.TestCase):
     def setUp(self):
+        heic = mock.patch.object(extractors, "heic_supported", return_value=False)  # same result with or without pillow-heif
+        heic.start()
+        self.addCleanup(heic.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name)
@@ -200,13 +215,14 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(
             self.statuses(),
             {"a.txt": "done", "b.docx": "done", "c.pdf": "done", "d.png": "done",
-             "e.heic": "skipped", "f.pdf": "done", "bad.pdf": "failed"},
+             "e.heic": "skipped", "f.pdf": "done", "bad.pdf": "skipped"},  # a fake PDF is skipped, not a failure
         )
-        self.assertEqual((counts["done"], counts["failed"], counts["skipped"]), (5, 1, 1))
+        self.assertEqual((counts["done"], counts["failed"], counts["skipped"]), (5, 0, 2))
         self.assertEqual(self.content("a.txt")["text"], "hello trigonometry notes")
         self.assertEqual(self.content("d.png")["text"], "FAKE OCR TEXT")
         self.assertEqual(self.content("f.pdf")["method"], "pdf-ocr")
-        self.assertIn("PdfiumError", self.content("bad.pdf")["error"])
+        self.assertIn("PDF could not be opened", self.content("bad.pdf")["note"])
+        self.assertIsNone(self.content("bad.pdf")["error"])
         self.assertIn("HEIC", self.content("e.heic")["note"])
 
     def test_no_engine_waits_then_retry_finishes(self):
@@ -214,10 +230,10 @@ class WorkerTests(unittest.TestCase):
         s = self.statuses()
         self.assertEqual((s["d.png"], s["f.pdf"], s["a.txt"], s["c.pdf"]), ("needs_ocr",) * 2 + ("done",) * 2)
         with db.connect() as conn:
-            self.assertEqual(retry_failed(conn), 3)  # d.png, f.pdf, bad.pdf
+            self.assertEqual(retry_failed(conn), 2)  # d.png and f.pdf; the fake PDF is skipped, retrying cannot help
         process_pending(engine=FakeEngine())
         s = self.statuses()
-        self.assertEqual((s["d.png"], s["f.pdf"], s["bad.pdf"]), ("done", "done", "failed"))
+        self.assertEqual((s["d.png"], s["f.pdf"], s["bad.pdf"]), ("done", "done", "skipped"))
 
     def test_second_run_does_nothing(self):
         process_pending(engine=FakeEngine())

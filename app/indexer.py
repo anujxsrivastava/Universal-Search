@@ -99,3 +99,14 @@ def forget_folder(conn: sqlite3.Connection, folder: str) -> int:
             "DELETE FROM roots WHERE path_key = ? OR substr(path_key, 1, ?) = ?", (key, len(prefix), prefix)
         )
     return cur.rowcount
+
+
+def forget_excluded(conn: sqlite3.Connection, entry: str) -> int:
+    """Drop already-indexed files covered by a new 'skip this folder' rule. Files on disk are untouched."""
+    entry = entry.strip()
+    if any(c in entry for c in "\\/:"):
+        return forget_folder(conn, entry)  # a full path
+    needle = os.sep + entry.lower() + os.sep  # a folder name anywhere in the path
+    with conn:
+        cur = conn.execute("DELETE FROM files WHERE instr(lower(path_key), ?) > 0", (needle,))
+    return cur.rowcount

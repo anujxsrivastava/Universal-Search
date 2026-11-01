@@ -1,0 +1,2 @@
+# Optional: lets the app read HEIC/HEIF photos (iPhone photos). Not tested with the real package yet.
+pillow-heif

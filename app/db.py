@@ -5,6 +5,7 @@ Only metadata is stored; original files are never copied or moved.
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -91,6 +92,13 @@ MIGRATIONS = [
         vector     BLOB,
         error      TEXT,
         created_ns INTEGER NOT NULL
+    );
+    """,
+    # 6: user settings (skipped folders, automatic rescan)
+    """
+    CREATE TABLE settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
     );
     """,
 ]
@@ -208,3 +216,22 @@ def reset_index(conn: sqlite3.Connection) -> None:
         conn.execute("DELETE FROM files")  # cascades to content; triggers empty files_fts
         conn.execute("DELETE FROM roots")
     conn.execute("VACUUM")  # give the disk space back
+
+
+def get_setting(conn: sqlite3.Connection, key: str, default=None):
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return default
+    try:
+        return json.loads(row["value"])
+    except ValueError:
+        return default
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, json.dumps(value)),
+        )

@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import codecs
+import re
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 MAX_TEXT_CHARS = 2_000_000       # cap on stored text per file
 MAX_TEXT_FILE_BYTES = 20_000_000  # largest .txt/.md read
@@ -17,10 +18,17 @@ OCR_RENDER_SCALE = 3.0           # PDF render scale for OCR (72 dpi x 3)
 MAX_OCR_SIDE = 4000              # larger images are scaled down before OCR
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 
 
 class Skipped(Exception):
     """File type we deliberately do not process (not an error)."""
+
+
+class Unreadable(Skipped, ValueError):
+    """The file is not valid for its type (a 27-byte fake PDF, a corrupt image, a protected Office file).
+    Retrying cannot help, so it is reported as skipped with the reason, not as a failure."""
 
 
 @dataclass
@@ -53,12 +61,87 @@ def read_text_file(path: str) -> str:
         return data.decode("cp1252", "replace")
 
 
+def _open_zip(path: str) -> zipfile.ZipFile:
+    try:
+        return zipfile.ZipFile(path)
+    except zipfile.BadZipFile:
+        raise Unreadable("not a readable Office file (it may be password-protected, corrupt or a temporary file)") from None
+
+
+def _read_xml(z: zipfile.ZipFile, name: str):
+    info = z.getinfo(name)
+    if info.file_size > 100_000_000:
+        raise ValueError(f"{name} is unreasonably large")
+    return ET.fromstring(z.read(info))
+
+
+def _number_key(name: str) -> list[int]:
+    return [int(n) for n in re.findall(r"\d+", name)]  # slide2 before slide10
+
+
+def extract_xlsx(path: str) -> str:
+    """All cell text and numbers from every sheet, one row per line."""
+    with _open_zip(path) as z:
+        names = z.namelist()
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in names:
+            for si in _read_xml(z, "xl/sharedStrings.xml").iter(S + "si"):
+                shared.append("".join(t.text or "" for t in si.iter(S + "t")))
+        sheets = sorted((n for n in names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)), key=_number_key)
+        lines = []
+        for name in sheets:
+            for row in _read_xml(z, name).iter(S + "row"):
+                cells = []
+                for c in row.iter(S + "c"):
+                    kind, v = c.get("t"), c.find(S + "v")
+                    if kind == "s" and v is not None and (v.text or "").strip().isdigit():
+                        i = int(v.text)
+                        cells.append(shared[i] if i < len(shared) else "")
+                    elif kind == "inlineStr":
+                        cells.append("".join(t.text or "" for t in c.iter(S + "t")))
+                    elif v is not None and v.text:
+                        cells.append(v.text)
+                line = "\t".join(x for x in cells if x)
+                if line.strip():
+                    lines.append(line)
+    return "\n".join(lines)
+
+
+def extract_pptx(path: str) -> str:
+    """Text from every slide, followed by the speaker notes."""
+    with _open_zip(path) as z:
+        names = z.namelist()
+        slides = sorted((n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)), key=_number_key)
+        notes = sorted((n for n in names if re.fullmatch(r"ppt/notesSlides/notesSlide\d+\.xml", n)), key=_number_key)
+        lines = []
+        for name in slides + notes:
+            for p in _read_xml(z, name).iter(A + "p"):
+                text = "".join(t.text or "" for t in p.iter(A + "t"))
+                if text.strip():
+                    lines.append(text)
+    return "\n".join(lines)
+
+
+_heic_ready: bool | None = None
+
+
+def heic_supported() -> bool:
+    """True when the optional pillow-heif package is installed (it teaches Pillow to open HEIC photos)."""
+    global _heic_ready
+    if _heic_ready is None:
+        try:
+            import pillow_heif
+
+            pillow_heif.register_heif_opener()
+            _heic_ready = True
+        except Exception:
+            _heic_ready = False
+    return _heic_ready
+
+
 def extract_docx(path: str) -> str:
-    with zipfile.ZipFile(path) as z:
-        info = z.getinfo("word/document.xml")
-        if info.file_size > 100_000_000:
-            raise ValueError("document.xml is unreasonably large")
-        root = ET.fromstring(z.read(info))
+    with _open_zip(path) as z:
+        root = _read_xml(z, "word/document.xml")
     lines = []
     for p in root.iter(W + "p"):
         buf = []
@@ -92,7 +175,11 @@ def _prepare_image(img: Image.Image) -> Image.Image:
 def extract_image(path: str, engine) -> Extraction:
     if engine is None:
         return Extraction("", "ocr", needs_ocr=True)
-    with Image.open(path) as img:
+    try:
+        opened = Image.open(path)
+    except UnidentifiedImageError:
+        raise Unreadable("not a readable image (empty, corrupt or not really an image)") from None
+    with opened as img:
         text = engine.read(_prepare_image(img))
     return Extraction(_clean(text), "ocr", engine=engine.name)
 
@@ -105,7 +192,10 @@ def extract_pdf(path: str, engine) -> Extraction:
             "pypdfium2 is not installed. Run: pip install -r requirements.txt (inside the .venv)"
         ) from e
 
-    pdf = pdfium.PdfDocument(path)
+    try:
+        pdf = pdfium.PdfDocument(path)
+    except pdfium.PdfiumError as e:
+        raise Unreadable(f"PDF could not be opened (corrupt, fake or password-protected): {e}") from None
     try:
         total = len(pdf)
         parts: list[str] = []
@@ -153,10 +243,14 @@ def extract(path: str, ftype: str, ext: str, engine) -> Extraction:
         return Extraction(_clean(read_text_file(path)), "text")
     if ext == ".docx":
         return Extraction(_clean(extract_docx(path)), "docx")
+    if ext == ".xlsx":
+        return Extraction(_clean(extract_xlsx(path)), "xlsx")
+    if ext == ".pptx":
+        return Extraction(_clean(extract_pptx(path)), "pptx")
     if ext == ".pdf":
         return extract_pdf(path, engine)
     if ftype == "image":
-        if ext == ".heic":
-            raise Skipped("HEIC images are not supported yet")
+        if ext in (".heic", ".heif") and not heic_supported():
+            raise Skipped("HEIC images need an extra package: pip install pillow-heif")
         return extract_image(path, engine)
     raise Skipped("unsupported file type")

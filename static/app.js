@@ -146,6 +146,7 @@ function searchUrl(offset) {
   if ($("dateTo").value) p.set("date_to", $("dateTo").value);
   if ($("statusFilter").value) p.set("status", $("statusFilter").value);
   if (!$("mode").hidden && $("mode").value !== "auto") p.set("mode", $("mode").value);
+  if ($("scope").value) p.set("folder", $("scope").value);
   return "/api/search?" + p.toString();
 }
 
@@ -164,11 +165,12 @@ async function runSearch(append = false) {
     const hasQuery = $("q").value.trim() !== "";
     let msg;
     if (data.total === 0) {
-      msg = hasQuery ? "No results." : "Nothing indexed yet. Open Folders and indexing below and scan a folder.";
+      msg = hasQuery ? "No results." : ($("scope").value ? "No files in this folder yet." : "Nothing indexed yet. Open Folders and indexing below and scan a folder.");
     } else if (hasQuery) {
       msg = `${data.total} result${data.total === 1 ? "" : "s"}`;
     } else {
-      msg = `${data.total} files, newest first. Type above to search.`;
+      const where = $("scope").value ? ` in ${$("scope").value}` : "";
+      msg = `${data.total} files${where}, newest first. Type above to search.`;
     }
     if (data.pending > 0 && data.total >= 0 && (hasQuery || data.total === 0)) {
       msg += ` ${data.pending} file${data.pending === 1 ? " is" : "s are"} still being indexed, so more results may appear.`;
@@ -219,11 +221,25 @@ function setScanStatus(msg, isError = false) {
   $("status").className = "status" + (isError ? " error" : "");
 }
 
+let etaStart = null;
+
+function etaText(processed, total, running) {
+  if (!running) { etaStart = null; return ""; }
+  const now = Date.now();
+  if (!etaStart) etaStart = { t: now, n: processed };
+  const done = processed - etaStart.n;
+  const secs = (now - etaStart.t) / 1000;
+  if (done < 3 || secs < 15) return " Estimating time left...";
+  const mins = (total - processed) / (done / secs) / 60;
+  return ` About ${mins < 1 ? "under a minute" : Math.ceil(mins) + " min"} left (a rough guess: images take longer than text).`;
+}
+
 function renderIndex(s) {
   const c = s.counts;
   const processed = c.done + c.failed + c.needs_ocr + c.skipped;
   $("barFill").style.width = (s.total ? (processed / s.total) * 100 : 0) + "%";
   let text = `${processed} of ${s.total} files processed: ${c.done} with text, ${c.failed} failed, ${c.needs_ocr} need OCR, ${c.skipped} skipped, ${c.pending} waiting.`;
+  text += etaText(processed, s.total, s.running);
   if (s.retrying > 0) text += ` ${s.retrying} will be retried shortly (the file may be open in another program).`;
   if (s.running && s.pausing) text += " Pausing after the current file...";
   else if (s.running && s.current) text += ` Working on ${s.current}`;
@@ -272,6 +288,7 @@ $("scanBtn").addEventListener("click", async () => {
         (d.skipped_folders ? ` ${d.skipped_folders} folder(s) could not be read and were left as they were.` : "")
     );
     await loadRoots();
+    $("scope").value = [...$("scope").options].some((o) => o.value === d.root) ? d.root : "";
     await runSearch(false);
     wasRunning = true;
     refreshIndex();
@@ -293,7 +310,7 @@ function mb(bytes) { return (bytes / 1e6).toFixed(0); }
 
 function renderSemantic(s) {
   const d = s.download;
-  const settled = s.embedded + s.failed;
+  const settled = s.embedded + s.failed + s.unreadable;
   $("semBar").style.width = (s.images ? (settled / s.images) * 100 : 0) + "%";
   $("semHelp").className = "status";
   let help = "";
@@ -313,7 +330,8 @@ function renderSemantic(s) {
 
   let text = "";
   if (s.ready) {
-    text = `${s.embedded} of ${s.images} images understood, ${s.failed} failed.`;
+    text = `${s.embedded} of ${s.images} images understood, ${s.failed} failed.` +
+      (s.unreadable ? ` ${s.unreadable} are not valid image files and were skipped.` : "");
     if (s.running && s.pausing) text += " Pausing after the current image...";
     else if (s.running && s.current) text += ` Working on ${s.current}`;
     else if (s.running) text += " Waiting for text indexing to finish first.";
@@ -361,11 +379,86 @@ $("semPauseBtn").addEventListener("click", () => semAction("/api/semantic/pause"
 $("semRetryBtn").addEventListener("click", () => semAction("/api/semantic/retry"));
 $("mode").addEventListener("change", () => runSearch(false));
 
+/* ---------- skip folders and automatic rescan ---------- */
+
+function renderExcludes(items) {
+  const box = $("excludes");
+  box.replaceChildren();
+  for (const item of items) {
+    const chip = document.createElement("span");
+    chip.className = "chipx";
+    chip.append(item);
+    const x = document.createElement("button");
+    x.textContent = "\u00d7";
+    x.title = "Stop skipping this folder (rescan to bring its files back)";
+    x.addEventListener("click", async () => {
+      await api("/api/settings/exclude", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ remove: item }) });
+      loadSettings();
+    });
+    chip.appendChild(x);
+    box.appendChild(chip);
+  }
+}
+
+async function loadSettings() {
+  try {
+    const s = await api("/api/settings");
+    renderExcludes(s.exclude);
+    $("autoEnabled").checked = s.autoscan.enabled;
+    $("autoMinutes").value = s.autoscan.minutes;
+    $("autoStatus").textContent = s.autoscan.enabled
+      ? `Checking for new, changed and deleted files every ${s.autoscan.minutes} minutes while the app is open.` +
+        (s.autoscan.last_run ? ` Last automatic rescan: ${s.autoscan.last_run.replace("T", " ")}.` : "") +
+        (s.autoscan.last_error ? ` Last problem: ${s.autoscan.last_error}` : "")
+      : "Automatic rescan is off. Press Rescan all to look for changes.";
+  } catch (e) {
+    $("autoStatus").textContent = e.message;
+  }
+}
+
+$("excludeAdd").addEventListener("click", async () => {
+  const value = $("excludeInput").value.trim();
+  if (!value) return setScanStatus("Type a folder name or a full path to skip.", true);
+  try {
+    const d = await api("/api/settings/exclude", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ add: value }) });
+    $("excludeInput").value = "";
+    setScanStatus(`Skipping ${value}. ${d.removed} already indexed file${d.removed === 1 ? "" : "s"} removed from the index.`);
+  } catch (e) {
+    setScanStatus(e.message, true);
+  }
+  await loadSettings();
+  await loadRoots();
+  await runSearch(false);
+  refreshIndex();
+});
+$("excludeInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("excludeAdd").click(); });
+
+$("autoSave").addEventListener("click", async () => {
+  try {
+    await api("/api/settings/autoscan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: $("autoEnabled").checked, minutes: parseInt($("autoMinutes").value, 10) || 0 }),
+    });
+  } catch (e) {
+    $("autoStatus").textContent = e.message;
+    return;
+  }
+  loadSettings();
+});
+
+$("scope").addEventListener("change", () => runSearch(false));
+
 /* ---------- folders, rescan and reset ---------- */
 
 async function loadRoots() {
   try {
     const data = await api("/api/roots");
+    const scope = $("scope");
+    const current = scope.value;
+    scope.replaceChildren(new Option("All folders", ""));
+    for (const r of data.roots) scope.appendChild(new Option(r.path, r.path));
+    scope.value = data.roots.some((r) => r.path === current) ? current : "";
     const box = $("roots");
     box.replaceChildren();
     for (const r of data.roots) {
@@ -475,6 +568,7 @@ $("clearBtn").addEventListener("click", () => {
   $("q").value = ""; $("dateFrom").value = ""; $("dateTo").value = ""; $("sort").value = "relevance";
   $("statusFilter").value = "";
   $("mode").value = "auto";
+  $("scope").value = "";
   document.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c.dataset.type === ""));
   activeType = "";
   $("q").focus();
@@ -492,6 +586,7 @@ document.querySelectorAll(".chip").forEach((chip) => {
 (async () => {
   const roots = await loadRoots();
   if (roots.length && !$("folder").value) $("folder").value = roots[0].path;
+  loadSettings();
   const data = await runSearch(false);
   if (data && data.total > 0) $("manage").open = false; // already indexed: keep the search front and centre
   refreshIndex();

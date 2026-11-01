@@ -7,6 +7,8 @@ import sqlite3
 import unicodedata
 from datetime import date, timedelta
 
+from .scanner import path_key
+
 # Control characters wrap matches in snippets; the page turns them into <mark> safely.
 MARK_START, MARK_END = "\x02", "\x03"
 ELLIPSIS = "\u2026"
@@ -58,10 +60,14 @@ def _day(value: str, label: str) -> date:
         raise ValueError(f"Invalid {label} date: {value!r} (use YYYY-MM-DD)") from None
 
 
-def _filter_clauses(type, date_from, date_to, status) -> tuple[list[str], list]:
+def _filter_clauses(type, date_from, date_to, status, folder=None) -> tuple[list[str], list]:
     """WHERE fragments (on files aliased f) for the type, status and date filters."""
     where: list[str] = []
     args: list = []
+    if folder:
+        prefix = path_key(folder).rstrip(os.sep) + os.sep
+        where.append("substr(f.path_key, 1, ?) = ?")
+        args += [len(prefix), prefix]
     if type:
         where.append("f.type = ?")
         args.append(type)
@@ -91,6 +97,7 @@ def run_search(
     limit: int = 20,
     offset: int = 0,
     status: str | None = None,
+    folder: str | None = None,
 ) -> dict:
     match = build_match(q)
     where: list[str] = []
@@ -102,7 +109,7 @@ def run_search(
         args.append(match)
     else:
         source = "files f"
-    extra_where, extra_args = _filter_clauses(type, date_from, date_to, status)
+    extra_where, extra_args = _filter_clauses(type, date_from, date_to, status, folder)
     where += extra_where
     args += extra_args
     clause = (" WHERE " + " AND ".join(where)) if where else ""
@@ -162,6 +169,7 @@ def run_hybrid_search(
     limit: int = 20,
     offset: int = 0,
     status: str | None = None,
+    folder: str | None = None,
 ) -> dict:
     """Merge keyword matches with images that look like the query (semantic `hits`).
 
@@ -169,7 +177,7 @@ def run_hybrid_search(
     ranks highest); mode "semantic" returns only the meaning matches. The type, date
     and status filters apply to both.
     """
-    filt_where, filt_args = _filter_clauses(type, date_from, date_to, status)
+    filt_where, filt_args = _filter_clauses(type, date_from, date_to, status, folder)
     filt = (" AND " + " AND ".join(filt_where)) if filt_where else ""
 
     similarity = dict(hits)
