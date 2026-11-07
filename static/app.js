@@ -1,21 +1,69 @@
+"use strict";
+// Universal Search — front end. Same API as before; only the UI changed.
+
 const $ = (id) => document.getElementById(id);
-const PAGE = 20;
+const PAGE = 30;
 const MARK_START = "\x02";
 const MARK_END = "\x03";
 const STATUS_LABEL = { done: "text ready", pending: "waiting", failed: "failed", needs_ocr: "needs OCR", skipped: "skipped" };
+const STATUS_FILTER_LABEL = { failed: "Failed", needs_ocr: "Needs OCR", pending: "Waiting", skipped: "Skipped" };
 
-let activeType = "";
-let searchSeq = 0;      // ignore answers to outdated searches
+const ICONS = {
+  open: '<path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  text: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M8 13h8M8 17h5"/>',
+};
+
+// Per-viewer conveniences only; the app works the same if storage is blocked.
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
+};
+
+const state = {
+  type: "",
+  status: "",
+  view: store.get("us.view", "list"),
+  viewChosen: store.get("us.viewChosen", "") === "1",
+  mode: store.get("us.mode", "auto"),
+  modeAvailable: false,
+};
+
+let searchSeq = 0;
 let shown = 0;
+let loading = false;
 let debounce = null;
 let pollTimer = null;
 let wasRunning = false;
+let semTimer = null;
+let semWasBusy = false;
+let lastIndex = null;
+let lastSem = null;
+let rootCount = 0;
+let autoscanInfo = null;
+let toastTimer = null;
+
+/* ---------- helpers ---------- */
 
 async function api(path, options) {
   const res = await fetch(path, options);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail || res.statusText);
   return data;
+}
+const postJSON = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+function el(tag, className, text) {
+  const e = document.createElement(tag);
+  if (className) e.className = className;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function icon(name) {
+  const t = document.createElement("template");
+  t.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+  return t.content.firstChild;
 }
 
 function formatSize(bytes) {
@@ -24,23 +72,38 @@ function formatSize(bytes) {
   return (bytes / 1024 / 1024).toFixed(1) + " MB";
 }
 
+function formatDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso.slice(0, 10) + "T00:00:00");
+  if (isNaN(d)) return iso.slice(0, 10);
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+
+const n = (x) => Number(x || 0).toLocaleString();
+const plural = (x, word) => `${n(x)} ${word}${x === 1 ? "" : "s"}`;
+
+function dirOf(path) {
+  const i = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+  return i > 0 ? path.slice(0, i) : path;
+}
+
+function isoDay(d) {
+  const p = (x) => String(x).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 // Put text into an element, turning the server's match markers into <mark>. No innerHTML.
-function setMarked(el, text) {
-  el.replaceChildren();
+function setMarked(target, text) {
+  target.replaceChildren();
   let inMark = false;
   let buf = "";
   const flush = () => {
     if (!buf) return;
-    if (inMark) {
-      const m = document.createElement("mark");
-      m.textContent = buf;
-      el.appendChild(m);
-    } else {
-      el.appendChild(document.createTextNode(buf));
-    }
+    if (inMark) target.appendChild(el("mark", "", buf));
+    else target.appendChild(document.createTextNode(buf));
     buf = "";
   };
-  for (const ch of text) {
+  for (const ch of text || "") {
     if (ch === MARK_START) { flush(); inMark = true; }
     else if (ch === MARK_END) { flush(); inMark = false; }
     else buf += ch;
@@ -52,135 +115,179 @@ function typeLabel(f) {
   return { image: "Image", pdf: "PDF", document: "Document" }[f.type] || f.type;
 }
 
-async function act(path, label) {
-  try {
-    await api(path, { method: "POST" });
-  } catch (e) {
-    $("resultInfo").textContent = `${label}: ${e.message}`;
-    $("resultInfo").className = "status error";
-  }
+function toast(msg, isError = false) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = "toast" + (isError ? " error" : "");
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, isError ? 7000 : 4000);
 }
 
-function buildResult(f) {
-  const item = document.createElement("article");
-  item.className = "result";
+async function act(path, label) {
+  try { await api(path, { method: "POST" }); }
+  catch (e) { toast(`${label}: ${e.message}`, true); }
+}
 
-  const thumb = document.createElement("div");
-  thumb.className = "thumb";
-  const fallback = () => { thumb.textContent = f.ext.replace(".", "").toUpperCase(); };
+function openManage(focusId) {
+  const m = $("manage");
+  m.open = true;
+  m.scrollIntoView({ behavior: "smooth", block: "start" });
+  if (focusId) setTimeout(() => $(focusId).focus(), 350);
+}
+
+/* ---------- results ---------- */
+
+function buildResult(f) {
+  const item = el("article", "result" + (f.missing ? " missing" : ""));
+  const enc = encodeURIComponent(f.path);
+  const open = () => { if (!f.missing) act("/api/open?path=" + enc, "Open"); };
+
+  const thumb = el("div", "thumb " + f.type);
+  thumb.title = f.missing ? "File is missing" : "Open";
+  const fallback = () => { thumb.textContent = (f.ext || "").replace(".", "").toUpperCase(); };
   if (f.type === "image") {
     const img = document.createElement("img");
     img.loading = "lazy";
     img.alt = "";
-    img.src = "/api/thumb?path=" + encodeURIComponent(f.path);
+    img.src = "/api/thumb?path=" + enc;
     img.addEventListener("error", () => { img.remove(); fallback(); });
     thumb.appendChild(img);
   } else {
     fallback();
   }
+  thumb.addEventListener("click", open);
 
-  const body = document.createElement("div");
-  body.className = "body";
-  const title = document.createElement("div");
-  title.className = "title";
-  title.title = "Open original";
-  setMarked(title, f.name_hl);
-  title.addEventListener("click", () => act("/api/open?path=" + encodeURIComponent(f.path), "Open"));
-  const badge = document.createElement("span");
-  badge.className = "badge " + f.status;
-  badge.textContent = STATUS_LABEL[f.status] || f.status;
-  title.appendChild(badge);
+  const body = el("div", "body");
+  const titleRow = el("div", "title-row");
+  const title = el("button", "title");
+  title.type = "button";
+  title.title = f.missing ? f.name : "Open " + f.name;
+  setMarked(title, f.name_hl || f.name);
+  title.addEventListener("click", open);
+  titleRow.appendChild(title);
+
+  // Only flag things that need attention; "text ready" on every row was noise.
+  if (f.status && f.status !== "done") {
+    titleRow.appendChild(el("span", "badge " + f.status, STATUS_LABEL[f.status] || f.status));
+  }
   if (f.similarity !== null && f.similarity !== undefined) {
-    const sim = document.createElement("span");
-    sim.className = "badge meaning";
-    sim.title = "How closely the picture matches your words (about 0.25 to 0.35 is a good match)";
-    sim.textContent = (f.source === "both" ? "text + meaning " : "looks like it ") + f.similarity.toFixed(2);
-    title.appendChild(sim);
+    const sim = el("span", "badge meaning", f.source === "both" ? "text + picture match" : "picture match");
+    sim.title = `Similarity ${f.similarity.toFixed(2)} (about 0.25–0.35 is a good match)`;
+    titleRow.appendChild(sim);
   }
   if (f.missing) {
-    item.classList.add("missing");
-    const gone = document.createElement("span");
-    gone.className = "badge missing";
+    const gone = el("span", "badge missing", "missing");
     gone.title = "The file was deleted or its drive is unplugged. Rescan its folder to update the index.";
-    gone.textContent = "missing";
-    title.appendChild(gone);
+    titleRow.appendChild(gone);
   }
 
-  const path = document.createElement("div");
-  path.className = "path";
-  path.textContent = f.path;
-  path.title = f.path;
-  const sub = document.createElement("div");
-  sub.className = "sub";
-  sub.textContent = `${typeLabel(f)} · ${formatSize(f.size)} · ${f.modified.slice(0, 10)}`;
-  body.append(title, path, sub);
+  const meta = el("div", "meta");
+  const folder = el("span", "folder", dirOf(f.path));
+  folder.title = f.path;
+  meta.append(folder, el("span", "facts", `${typeLabel(f)} · ${formatSize(f.size)} · ${formatDate(f.modified)}`));
+  body.append(titleRow, meta);
   if (f.snippet) {
-    const snip = document.createElement("div");
-    snip.className = "snippet";
+    const snip = el("div", "snippet");
     setMarked(snip, f.snippet);
     body.appendChild(snip);
   }
 
-  const actions = document.createElement("div");
-  actions.className = "actions";
-  const mk = (label, fn) => {
-    const b = document.createElement("button");
-    b.className = "secondary";
-    b.textContent = label;
+  const actions = el("div", "actions");
+  const mk = (name, label, fn, disabled) => {
+    const b = el("button", "icon-btn");
+    b.type = "button";
+    b.title = label;
+    b.setAttribute("aria-label", `${label}: ${f.name}`);
+    b.appendChild(icon(name));
+    b.disabled = Boolean(disabled);
     b.addEventListener("click", fn);
     return b;
   };
-  const openBtn = mk("Open", () => act("/api/open?path=" + encodeURIComponent(f.path), "Open"));
-  const showBtn = mk("Show in folder", () => act("/api/reveal?path=" + encodeURIComponent(f.path), "Show in folder"));
-  openBtn.disabled = showBtn.disabled = Boolean(f.missing);
-  actions.append(openBtn, showBtn, mk("Text", () => showText(f)));
+  actions.append(
+    mk("open", "Open", open, f.missing),
+    mk("folder", "Show in folder", () => act("/api/reveal?path=" + enc, "Show in folder"), f.missing),
+    mk("text", "View extracted text", () => showText(f)),
+  );
 
   item.append(thumb, body, actions);
   return item;
 }
 
+function dateRange() {
+  const preset = $("datePreset").value;
+  if (preset === "custom") return { from: $("dateFrom").value, to: $("dateTo").value };
+  if (!preset) return { from: "", to: "" };
+  const d = new Date();
+  d.setDate(d.getDate() - Number(preset));
+  return { from: isoDay(d), to: "" };
+}
+
 function searchUrl(offset) {
   const p = new URLSearchParams({ q: $("q").value, sort: $("sort").value, limit: PAGE, offset });
-  if (activeType) p.set("type", activeType);
-  if ($("dateFrom").value) p.set("date_from", $("dateFrom").value);
-  if ($("dateTo").value) p.set("date_to", $("dateTo").value);
-  if ($("statusFilter").value) p.set("status", $("statusFilter").value);
-  if (!$("mode").hidden && $("mode").value !== "auto") p.set("mode", $("mode").value);
+  if (state.type) p.set("type", state.type);
+  const { from, to } = dateRange();
+  if (from) p.set("date_from", from);
+  if (to) p.set("date_to", to);
+  if (state.status) p.set("status", state.status);
+  if (state.modeAvailable && state.mode !== "auto") p.set("mode", state.mode);
   if ($("scope").value) p.set("folder", $("scope").value);
   return "/api/search?" + p.toString();
 }
 
+function emptyState(data, hasQuery) {
+  const box = el("div", "empty");
+  if (hasQuery || state.status || state.type || $("scope").value || $("datePreset").value) {
+    box.appendChild(el("strong", "", hasQuery ? `Nothing found for “${$("q").value.trim()}”` : "No files match these filters"));
+    box.appendChild(el("span", "", "Try fewer or different words, or clear the filters."));
+    const b = el("button", "secondary", "Clear filters");
+    b.type = "button";
+    b.addEventListener("click", clearAll);
+    box.appendChild(b);
+  } else {
+    box.appendChild(el("strong", "", "Nothing indexed yet"));
+    box.appendChild(el("span", "", "Add a folder with your photos, screenshots or documents to start searching."));
+    const b = el("button", "primary", "Add a folder");
+    b.type = "button";
+    b.addEventListener("click", () => openManage("folder"));
+    box.appendChild(b);
+  }
+  return box;
+}
+
 async function runSearch(append = false) {
   const seq = ++searchSeq;
+  const list = $("results");
   const info = $("resultInfo");
+  loading = true;
+  if (!append) list.classList.add("is-loading");
   try {
     const data = await api(searchUrl(append ? shown : 0));
     if (seq !== searchSeq) return data; // a newer search already started
-    const list = $("results");
+    const hasQuery = $("q").value.trim() !== "";
     if (!append) { list.replaceChildren(); shown = 0; }
+    if (!append && data.total === 0) list.appendChild(emptyState(data, hasQuery));
     for (const f of data.results) list.appendChild(buildResult(f));
     shown += data.results.length;
     $("moreBtn").hidden = shown >= data.total;
 
-    const hasQuery = $("q").value.trim() !== "";
-    let msg;
-    if (data.total === 0) {
-      msg = hasQuery ? "No results." : ($("scope").value ? "No files in this folder yet." : "Nothing indexed yet. Open Folders and indexing below and scan a folder.");
-    } else if (hasQuery) {
-      msg = `${data.total} result${data.total === 1 ? "" : "s"}`;
-    } else {
-      const where = $("scope").value ? ` in ${$("scope").value}` : "";
-      msg = `${data.total} files${where}, newest first. Type above to search.`;
+    let msg = "";
+    if (data.total > 0) {
+      if (hasQuery) msg = plural(data.total, "result");
+      else msg = `${plural(data.total, "file")}${$("sort").value === "oldest" ? ", oldest first" : ", newest first"}`;
     }
-    if (data.pending > 0 && data.total >= 0 && (hasQuery || data.total === 0)) {
-      msg += ` ${data.pending} file${data.pending === 1 ? " is" : "s are"} still being indexed, so more results may appear.`;
+    if (data.pending > 0 && (hasQuery || data.total === 0)) {
+      msg += `${msg ? " · " : ""}${n(data.pending)} still being indexed, more may appear`;
     }
-    if (data.semantic_error) msg += ` (Search by meaning is unavailable: ${data.semantic_error})`;
+    if (data.semantic_error) msg += ` · Picture search unavailable: ${data.semantic_error}`;
     info.textContent = msg;
     info.className = "status";
+    renderActiveFilters();
     return data;
   } catch (e) {
     if (seq === searchSeq) { info.textContent = e.message; info.className = "status error"; }
+  } finally {
+    if (seq === searchSeq) { loading = false; list.classList.remove("is-loading"); }
   }
 }
 
@@ -189,10 +296,85 @@ function scheduleSearch() {
   debounce = setTimeout(() => runSearch(false), 220);
 }
 
+function renderActiveFilters() {
+  const box = $("activeFilters");
+  box.replaceChildren();
+  const add = (label, clear) => {
+    const c = el("span", "fchip", label);
+    const x = el("button", "", "×");
+    x.type = "button";
+    x.title = "Remove filter";
+    x.setAttribute("aria-label", "Remove filter " + label);
+    x.addEventListener("click", () => { clear(); runSearch(false); });
+    c.appendChild(x);
+    box.appendChild(c);
+  };
+  if (state.status) add(`Status: ${STATUS_FILTER_LABEL[state.status] || state.status}`, () => { state.status = ""; });
+  if (state.modeAvailable && state.mode !== "auto") {
+    add(state.mode === "keyword" ? "Text only" : "Pictures only", () => setMode("auto"));
+  }
+  const any = $("q").value || state.type || state.status || $("datePreset").value || $("scope").value || $("sort").value !== "relevance";
+  $("clearBtn").hidden = !any;
+}
+
+function clearAll() {
+  $("q").value = "";
+  $("datePreset").value = "";
+  $("dateFrom").value = "";
+  $("dateTo").value = "";
+  $("customDates").hidden = true;
+  $("sort").value = "relevance";
+  $("scope").value = "";
+  state.status = "";
+  setType("");
+  $("q").focus();
+  runSearch(false);
+}
+
+function setType(type) {
+  state.type = type;
+  document.querySelectorAll(".chip").forEach((c) => {
+    const on = c.dataset.type === type;
+    c.classList.toggle("active", on);
+    c.setAttribute("aria-pressed", String(on));
+  });
+  // Photos are easier to scan as a grid, unless the user picked a layout themselves.
+  if (!state.viewChosen) setView(type === "image" ? "grid" : "list", false);
+}
+
+function setView(view, chosen) {
+  state.view = view;
+  $("results").classList.toggle("grid", view === "grid");
+  $("viewList").classList.toggle("active", view === "list");
+  $("viewGrid").classList.toggle("active", view === "grid");
+  $("viewList").setAttribute("aria-pressed", String(view === "list"));
+  $("viewGrid").setAttribute("aria-pressed", String(view === "grid"));
+  if (chosen) {
+    state.viewChosen = true;
+    store.set("us.view", view);
+    store.set("us.viewChosen", "1");
+  }
+}
+
+function setMode(mode) {
+  state.mode = mode;
+  $("mode").value = mode;
+  store.set("us.mode", mode);
+}
+
+function filterByStatus(status) {
+  state.status = status;
+  $("q").value = "";
+  setType("");
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  runSearch(false);
+}
+
 async function showText(f) {
   $("dlgTitle").textContent = f.name;
-  $("dlgMeta").textContent = "Loading...";
+  $("dlgMeta").textContent = "Loading…";
   $("dlgText").textContent = "";
+  $("dlgCopy").disabled = true;
   $("textDialog").showModal();
   try {
     const data = await api("/api/content?path=" + encodeURIComponent(f.path));
@@ -204,17 +386,73 @@ async function showText(f) {
     const bits = [`Method: ${c.method || "none"}`];
     if (c.engine) bits.push(`engine: ${c.engine}`);
     if (c.pages) bits.push(`${c.pages} page(s)`);
-    bits.push(`${c.length.toLocaleString()} characters`);
+    bits.push(`${(c.length || 0).toLocaleString()} characters`);
     if (c.note) bits.push(c.note);
     if (c.error) bits.push("Error: " + c.error);
     $("dlgMeta").textContent = bits.join(" · ");
     $("dlgText").textContent = c.text || "(no text found)";
+    $("dlgCopy").disabled = !c.text;
   } catch (e) {
     $("dlgMeta").textContent = e.message;
   }
 }
 
-/* ---------- scanning and indexing ---------- */
+/* ---------- status pill and stats ---------- */
+
+function renderPill() {
+  const pill = $("indexPill");
+  const text = $("indexPillText");
+  const s = lastIndex;
+  const m = lastSem;
+  let cls = "";
+  let label = "Loading…";
+  if (s) {
+    const c = s.counts;
+    const processed = c.done + c.failed + c.needs_ocr + c.skipped;
+    if (s.last_error || (m && m.last_error)) { cls = "error"; label = "Indexing stopped — check"; }
+    else if (s.running) { cls = "busy"; label = `Indexing ${s.total ? Math.floor((processed / s.total) * 100) : 0}%`; }
+    else if (m && m.download && m.download.running) { cls = "busy"; label = "Downloading model…"; }
+    else if (m && m.running) { cls = "busy"; label = `Reading images ${n(m.embedded)}/${n(m.images)}`; }
+    else if (c.pending > 0) { cls = "warn"; label = `Paused · ${n(c.pending)} waiting`; }
+    else if (s.total === 0) { cls = "warn"; label = "No folders yet"; }
+    else { cls = "ok"; label = `${n(s.total)} files · up to date`; }
+  }
+  pill.className = "pill " + cls;
+  text.textContent = label;
+}
+
+function renderStats() {
+  const box = $("stats");
+  box.replaceChildren();
+  const s = lastIndex;
+  if (!s || !s.total) return;
+  const c = s.counts;
+  const add = (value, label, status, tone) => {
+    const node = el(status ? "button" : "div", "stat" + (tone ? " " + tone : ""));
+    if (status) {
+      node.type = "button";
+      node.title = `Show ${label.toLowerCase()} files in the results`;
+      node.addEventListener("click", () => filterByStatus(status));
+    }
+    node.append(el("b", "", n(value)), el("span", "", label));
+    box.appendChild(node);
+  };
+  add(s.total, "Files indexed");
+  add(c.done, "With text");
+  if (lastSem && lastSem.ready) add(lastSem.embedded, "Images understood");
+  if (c.skipped) add(c.skipped, "Skipped", "skipped");
+  if (c.failed) add(c.failed, "Failed", "failed", "bad");
+  if (c.needs_ocr) add(c.needs_ocr, "Need OCR", "needs_ocr", "warn");
+  if (c.pending) add(c.pending, "Waiting", "pending", "warn");
+}
+
+function renderManageSub() {
+  const parts = [plural(rootCount, "folder")];
+  if (autoscanInfo) parts.push(autoscanInfo.enabled ? `auto-rescan every ${autoscanInfo.minutes} min` : "auto-rescan off");
+  $("manageSub").textContent = parts.join(" · ");
+}
+
+/* ---------- text indexing ---------- */
 
 function setScanStatus(msg, isError = false) {
   $("status").textContent = msg;
@@ -222,35 +460,51 @@ function setScanStatus(msg, isError = false) {
 }
 
 let etaStart = null;
-
 function etaText(processed, total, running) {
   if (!running) { etaStart = null; return ""; }
   const now = Date.now();
   if (!etaStart) etaStart = { t: now, n: processed };
   const done = processed - etaStart.n;
   const secs = (now - etaStart.t) / 1000;
-  if (done < 3 || secs < 15) return " Estimating time left...";
+  if (done < 3 || secs < 15) return " Estimating time left…";
   const mins = (total - processed) / (done / secs) / 60;
-  return ` About ${mins < 1 ? "under a minute" : Math.ceil(mins) + " min"} left (a rough guess: images take longer than text).`;
+  return ` About ${mins < 1 ? "under a minute" : Math.ceil(mins) + " min"} left.`;
 }
 
 function renderIndex(s) {
+  lastIndex = s;
   const c = s.counts;
   const processed = c.done + c.failed + c.needs_ocr + c.skipped;
+  const complete = s.total > 0 && processed >= s.total;
   $("barFill").style.width = (s.total ? (processed / s.total) * 100 : 0) + "%";
-  let text = `${processed} of ${s.total} files processed: ${c.done} with text, ${c.failed} failed, ${c.needs_ocr} need OCR, ${c.skipped} skipped, ${c.pending} waiting.`;
+  $("barFill").parentElement.classList.toggle("complete", complete && !s.running);
+
+  let text;
+  if (!s.total) text = "No files yet. Add a folder to start.";
+  else if (s.running) text = `Processing ${n(processed)} of ${n(s.total)} files.`;
+  else if (c.pending > 0) text = `Paused with ${n(c.pending)} files waiting.`;
+  else text = `All ${n(s.total)} files processed.`;
   text += etaText(processed, s.total, s.running);
-  if (s.retrying > 0) text += ` ${s.retrying} will be retried shortly (the file may be open in another program).`;
-  if (s.running && s.pausing) text += " Pausing after the current file...";
-  else if (s.running && s.current) text += ` Working on ${s.current}`;
-  else if (!s.running && c.pending > 0) text += " Paused.";
+  if (s.retrying > 0) text += ` ${n(s.retrying)} will be retried shortly (may be open in another program).`;
+  if (s.running && s.pausing) text += " Pausing after the current file…";
+  else if (s.running && s.current) text += ` Now: ${s.current}`;
   if (s.last_error) text += ` Stopped by an error: ${s.last_error}`;
   $("indexStatus").textContent = text;
   $("indexStatus").className = "status" + (s.last_error ? " error" : "");
-  $("ocrStatus").textContent = s.ocr.available ? `OCR engine: ${s.ocr.engine}` : s.ocr.hint;
-  $("startBtn").disabled = s.running || c.pending === 0;
-  $("pauseBtn").disabled = !s.running || s.pausing;
-  $("retryBtn").disabled = s.running || c.failed + c.needs_ocr === 0;
+  $("ocrStatus").textContent = s.ocr.available ? `Text in images is read with ${s.ocr.engine}.` : s.ocr.hint;
+  $("ocrStatus").className = "status " + (s.ocr.available ? "faint" : "error");
+
+  // Show only the button that makes sense right now.
+  const retryable = c.failed + c.needs_ocr;
+  $("startBtn").hidden = s.running || c.pending === 0;
+  $("startBtn").textContent = processed > 0 ? "Resume" : "Start";
+  $("pauseBtn").hidden = !s.running;
+  $("pauseBtn").disabled = Boolean(s.pausing);
+  $("retryBtn").hidden = s.running || retryable === 0;
+  $("retryBtn").textContent = `Retry ${n(retryable)} failed`;
+
+  renderStats();
+  renderPill();
 }
 
 async function refreshIndex() {
@@ -258,37 +512,37 @@ async function refreshIndex() {
   try {
     const s = await api("/api/index/status");
     renderIndex(s);
-    if (s.running) pollTimer = setTimeout(refreshIndex, 1500);
-    else if (wasRunning) await runSearch(false); // indexing finished: show final results
+    if (!s.running && wasRunning) await runSearch(false); // indexing finished: show final results
     wasRunning = s.running;
+    pollTimer = setTimeout(refreshIndex, s.running ? 1500 : 30000);
   } catch (e) {
     $("indexStatus").textContent = e.message;
+    $("indexStatus").className = "status error";
+    pollTimer = setTimeout(refreshIndex, 30000);
   }
 }
 
 async function indexAction(path) {
-  try { await api(path, { method: "POST" }); } catch (e) { setScanStatus(e.message, true); }
+  try { await api(path, { method: "POST" }); } catch (e) { toast(e.message, true); }
   wasRunning = true;
   setTimeout(refreshIndex, 300);
 }
 
-$("scanBtn").addEventListener("click", async () => {
-  const folder = $("folder").value.trim();
-  if (!folder) return setScanStatus("Enter a folder path.", true);
+async function scanFolder(folder) {
+  if (!folder) { setScanStatus("Type the full path of a folder first.", true); $("folder").focus(); return; }
+  const wasKnown = [...$("scope").options].some((o) => o.value === folder);
   $("scanBtn").disabled = true;
-  setScanStatus("Scanning...");
+  setScanStatus(`Scanning ${folder}…`);
   try {
-    const d = await api("/api/scan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ folder }),
-    });
-    setScanStatus(
-      `${d.count} files in this folder: ${d.added} new, ${d.updated} changed, ${d.removed} removed, ${d.unchanged} unchanged.` +
-        (d.skipped_folders ? ` ${d.skipped_folders} folder(s) could not be read and were left as they were.` : "")
-    );
+    const d = await postJSON("/api/scan", { folder });
+    const msg = `${folder}: ${n(d.count)} files — ${n(d.added)} new, ${n(d.updated)} changed, ${n(d.removed)} removed.` +
+      (d.skipped_folders ? ` ${plural(d.skipped_folders, "subfolder")} could not be read.` : "");
+    setScanStatus(msg);
+    toast(msg);
+    if ($("folder").value.trim() === folder) $("folder").value = "";
     await loadRoots();
-    $("scope").value = [...$("scope").options].some((o) => o.value === d.root) ? d.root : "";
+    // Only jump to the folder's files when it was newly added, not on a rescan.
+    if (!wasKnown && [...$("scope").options].some((o) => o.value === d.root)) $("scope").value = d.root;
     await runSearch(false);
     wasRunning = true;
     refreshIndex();
@@ -299,54 +553,64 @@ $("scanBtn").addEventListener("click", async () => {
   } finally {
     $("scanBtn").disabled = false;
   }
-});
+}
 
 /* ---------- search by meaning (CLIP) ---------- */
 
-let semWasBusy = false;
-let semTimer = null;
-
-function mb(bytes) { return (bytes / 1e6).toFixed(0); }
+const mb = (bytes) => (bytes / 1e6).toFixed(0);
 
 function renderSemantic(s) {
+  lastSem = s;
   const d = s.download;
   const settled = s.embedded + s.failed + s.unreadable;
   $("semBar").style.width = (s.images ? (settled / s.images) * 100 : 0) + "%";
-  $("semHelp").className = "status";
+  $("semBar").parentElement.hidden = !s.ready && !d.running;
+  $("semBar").parentElement.classList.toggle("complete", s.ready && !s.running && s.images > 0 && settled >= s.images);
+
   let help = "";
+  let helpErr = false;
   if (d.running) {
-    help = `Downloading ${d.file || "model"} (file ${d.index + 1} of ${d.files || "?"}): ${mb(d.done)} of ${mb(d.total)} MB. This is the only download the app makes.`;
+    help = `Downloading ${d.file || "model"} (file ${d.index + 1} of ${d.files || "?"}): ${mb(d.done)} of ${mb(d.total)} MB.`;
     $("semBar").style.width = (d.total ? (d.done / d.total) * 100 : 0) + "%";
   } else if (d.error) {
     help = `Download failed: ${d.error}. Press Download model to resume.`;
-    $("semHelp").className = "status error";
+    helpErr = true;
   } else if (!s.installed) {
-    help = `Not set up. Download the model once (about ${s.approx_mb} MB). Afterwards everything works offline.`;
+    help = `Optional. Find photos by describing them (e.g. “dog on a beach”), even when they have no text. One-time download of about ${s.approx_mb} MB, then it works offline.`;
   } else if (s.missing_packages.length) {
     help = `Model downloaded, but packages are missing: ${s.missing_packages.join(", ")}. Run: pip install -r requirements-semantic.txt and restart.`;
-    $("semHelp").className = "status error";
+    helpErr = true;
   }
   $("semHelp").textContent = help;
+  $("semHelp").className = "status" + (helpErr ? " error" : "");
 
   let text = "";
   if (s.ready) {
-    text = `${s.embedded} of ${s.images} images understood, ${s.failed} failed.` +
-      (s.unreadable ? ` ${s.unreadable} are not valid image files and were skipped.` : "");
-    if (s.running && s.pausing) text += " Pausing after the current image...";
-    else if (s.running && s.current) text += ` Working on ${s.current}`;
+    text = `${n(s.embedded)} of ${n(s.images)} images understood` + (s.failed ? `, ${n(s.failed)} failed.` : ".");
+    if (s.unreadable) text += ` ${n(s.unreadable)} invalid image files skipped.`;
+    if (s.running && s.pausing) text += " Pausing after the current image…";
+    else if (s.running && s.current) text += ` Now: ${s.current}`;
     else if (s.running) text += " Waiting for text indexing to finish first.";
     else if (settled < s.images) text += " Paused.";
-    if (s.skipped) text += ` ${s.skipped} screenshot${s.skipped === 1 ? "" : "s"} skipped (search their text instead).`;
+    if (s.skipped) text += ` ${plural(s.skipped, "screenshot")} skipped (their text is searched instead).`;
   }
   if (s.last_error) text += ` Stopped by an error: ${s.last_error}`;
   $("semStatus").textContent = text;
   $("semStatus").className = "status" + (s.last_error ? " error" : "");
 
-  $("semDownloadBtn").disabled = s.installed || d.running;
-  $("semStartBtn").disabled = !s.ready || s.running || settled >= s.images;
-  $("semPauseBtn").disabled = !s.running || s.pausing;
-  $("semRetryBtn").disabled = !s.ready || s.running || s.failed === 0;
-  $("mode").hidden = !(s.ready && s.embedded > 0);
+  $("semDownloadBtn").hidden = s.installed || d.running;
+  $("semDownloadBtn").textContent = d.error ? "Resume download" : `Download model (~${s.approx_mb || 600} MB)`;
+  $("semStartBtn").hidden = !s.ready || s.running || settled >= s.images;
+  $("semStartBtn").textContent = settled > 0 ? "Resume" : "Start";
+  $("semPauseBtn").hidden = !s.running;
+  $("semPauseBtn").disabled = Boolean(s.pausing);
+  $("semRetryBtn").hidden = !s.ready || s.running || s.failed === 0;
+
+  state.modeAvailable = Boolean(s.ready && s.embedded > 0);
+  $("modeRow").hidden = !state.modeAvailable;
+
+  renderStats();
+  renderPill();
 }
 
 async function refreshSemantic() {
@@ -355,44 +619,36 @@ async function refreshSemantic() {
     const s = await api("/api/semantic/status");
     renderSemantic(s);
     const busy = s.running || s.download.running;
-    if (busy) semTimer = setTimeout(refreshSemantic, 1500);
-    else if (semWasBusy) await runSearch(false); // new image data: refresh results
+    if (!busy && semWasBusy) await runSearch(false); // new image data: refresh results
     semWasBusy = busy;
+    semTimer = setTimeout(refreshSemantic, busy ? 1500 : 30000);
   } catch (e) {
     $("semStatus").textContent = e.message;
+    $("semStatus").className = "status error";
+    semTimer = setTimeout(refreshSemantic, 30000);
   }
 }
 
 async function semAction(path) {
-  try { await api(path, { method: "POST" }); } catch (e) { $("semHelp").textContent = e.message; $("semHelp").className = "status error"; }
+  try { await api(path, { method: "POST" }); } catch (e) { toast(e.message, true); }
   semWasBusy = true;
   setTimeout(refreshSemantic, 300);
 }
 
-$("semDownloadBtn").addEventListener("click", () => {
-  if (confirm("Download the image-understanding model (about 600 MB) from huggingface.co?\n\nThis is the only download the app makes. After it finishes, everything runs offline.")) {
-    semAction("/api/semantic/download");
-  }
-});
-$("semStartBtn").addEventListener("click", () => semAction("/api/semantic/start"));
-$("semPauseBtn").addEventListener("click", () => semAction("/api/semantic/pause"));
-$("semRetryBtn").addEventListener("click", () => semAction("/api/semantic/retry"));
-$("mode").addEventListener("change", () => runSearch(false));
-
-/* ---------- skip folders and automatic rescan ---------- */
+/* ---------- settings: skip folders and automatic rescan ---------- */
 
 function renderExcludes(items) {
   const box = $("excludes");
   box.replaceChildren();
   for (const item of items) {
-    const chip = document.createElement("span");
-    chip.className = "chipx";
-    chip.append(item);
-    const x = document.createElement("button");
-    x.textContent = "\u00d7";
+    const chip = el("span", "chipx", item);
+    const x = el("button", "", "×");
+    x.type = "button";
     x.title = "Stop skipping this folder (rescan to bring its files back)";
+    x.setAttribute("aria-label", "Stop skipping " + item);
     x.addEventListener("click", async () => {
-      await api("/api/settings/exclude", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ remove: item }) });
+      try { await postJSON("/api/settings/exclude", { remove: item }); }
+      catch (e) { toast(e.message, true); }
       loadSettings();
     });
     chip.appendChild(x);
@@ -404,92 +660,89 @@ async function loadSettings() {
   try {
     const s = await api("/api/settings");
     renderExcludes(s.exclude);
+    autoscanInfo = s.autoscan;
     $("autoEnabled").checked = s.autoscan.enabled;
     $("autoMinutes").value = s.autoscan.minutes;
-    $("autoStatus").textContent = s.autoscan.enabled
-      ? `Checking for new, changed and deleted files every ${s.autoscan.minutes} minutes while the app is open.` +
-        (s.autoscan.last_run ? ` Last automatic rescan: ${s.autoscan.last_run.replace("T", " ")}.` : "") +
-        (s.autoscan.last_error ? ` Last problem: ${s.autoscan.last_error}` : "")
-      : "Automatic rescan is off. Press Rescan all to look for changes.";
+    $("autoMinutes").disabled = !s.autoscan.enabled;
+    let text = s.autoscan.enabled
+      ? "Checks for new, changed and deleted files while the app is open."
+      : "Off. Use Rescan all to look for changes.";
+    if (s.autoscan.enabled && s.autoscan.last_run) text += ` Last run: ${s.autoscan.last_run.replace("T", " ").slice(0, 16)}.`;
+    if (s.autoscan.last_error) text += ` Last problem: ${s.autoscan.last_error}`;
+    $("autoStatus").textContent = text;
+    $("autoStatus").className = "status" + (s.autoscan.last_error ? " error" : "");
+    renderManageSub();
   } catch (e) {
     $("autoStatus").textContent = e.message;
+    $("autoStatus").className = "status error";
   }
 }
 
-$("excludeAdd").addEventListener("click", async () => {
-  const value = $("excludeInput").value.trim();
-  if (!value) return setScanStatus("Type a folder name or a full path to skip.", true);
+async function saveAutoscan() {
+  const minutes = parseInt($("autoMinutes").value, 10);
+  if (!(minutes >= 1 && minutes <= 1440)) { toast("Enter between 1 and 1440 minutes.", true); return; }
   try {
-    const d = await api("/api/settings/exclude", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ add: value }) });
-    $("excludeInput").value = "";
-    setScanStatus(`Skipping ${value}. ${d.removed} already indexed file${d.removed === 1 ? "" : "s"} removed from the index.`);
+    await postJSON("/api/settings/autoscan", { enabled: $("autoEnabled").checked, minutes });
+    toast($("autoEnabled").checked ? `Auto-rescan every ${minutes} min` : "Auto-rescan turned off");
   } catch (e) {
-    setScanStatus(e.message, true);
+    toast(e.message, true);
+  }
+  loadSettings();
+}
+
+async function addExclude() {
+  const value = $("excludeInput").value.trim();
+  if (!value) { toast("Type a folder name or a full path to skip.", true); return; }
+  try {
+    const d = await postJSON("/api/settings/exclude", { add: value });
+    $("excludeInput").value = "";
+    toast(`Skipping ${value}. ${plural(d.removed, "indexed file")} removed from the index.`);
+  } catch (e) {
+    toast(e.message, true);
   }
   await loadSettings();
   await loadRoots();
   await runSearch(false);
   refreshIndex();
-});
-$("excludeInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("excludeAdd").click(); });
-
-$("autoSave").addEventListener("click", async () => {
-  try {
-    await api("/api/settings/autoscan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: $("autoEnabled").checked, minutes: parseInt($("autoMinutes").value, 10) || 0 }),
-    });
-  } catch (e) {
-    $("autoStatus").textContent = e.message;
-    return;
-  }
-  loadSettings();
-});
-
-$("scope").addEventListener("change", () => runSearch(false));
+}
 
 /* ---------- folders, rescan and reset ---------- */
 
 async function loadRoots() {
   try {
     const data = await api("/api/roots");
+    rootCount = data.roots.length;
     const scope = $("scope");
     const current = scope.value;
     scope.replaceChildren(new Option("All folders", ""));
     for (const r of data.roots) scope.appendChild(new Option(r.path, r.path));
     scope.value = data.roots.some((r) => r.path === current) ? current : "";
+
     const box = $("roots");
     box.replaceChildren();
+    if (!data.roots.length) box.appendChild(el("p", "status", "No folders added yet."));
     for (const r of data.roots) {
-      const row = document.createElement("div");
-      row.className = "root";
-      const path = document.createElement("div");
-      path.className = "rpath";
-      path.textContent = r.path;
-      const meta = document.createElement("div");
-      meta.className = "rmeta";
-      meta.textContent = `${r.files} files · scanned ${r.last_scan.slice(0, 16).replace("T", " ")}`;
-      row.append(path, meta);
+      const row = el("div", "root");
+      const info = el("div", "rinfo");
+      const path = el("div", "rpath", r.path);
       if (!r.available) {
-        const b = document.createElement("span");
-        b.className = "badge unavailable";
+        const b = el("span", "badge unavailable", "unavailable");
         b.title = "This folder or drive is not reachable right now. Its files stay in the index.";
-        b.textContent = "unavailable";
-        row.appendChild(b);
+        path.appendChild(b);
       }
-      const rescan = document.createElement("button");
-      rescan.className = "secondary";
-      rescan.textContent = "Rescan";
+      info.append(path, el("div", "rmeta", `${n(r.files)} files · scanned ${r.last_scan ? r.last_scan.slice(0, 16).replace("T", " ") : "never"}`));
+      row.appendChild(info);
+      const rescan = el("button", "secondary small", "Rescan");
+      rescan.type = "button";
       rescan.disabled = !r.available;
-      rescan.addEventListener("click", () => { $("folder").value = r.path; $("scanBtn").click(); });
-      const remove = document.createElement("button");
-      remove.className = "secondary danger-btn";
-      remove.textContent = "Remove";
+      rescan.addEventListener("click", () => scanFolder(r.path));
+      const remove = el("button", "secondary small danger-btn", "Remove");
+      remove.type = "button";
       remove.addEventListener("click", () => removeRoot(r));
       row.append(rescan, remove);
       box.appendChild(row);
     }
+    renderManageSub();
     return data.roots;
   } catch (e) {
     return [];
@@ -499,31 +752,26 @@ async function loadRoots() {
 async function removeRoot(r) {
   if (!confirm(`Remove this folder from the search index?\n\n${r.path}\n\nThe files on disk are not touched.`)) return;
   try {
-    const d = await api("/api/roots/remove", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ folder: r.path }),
-    });
-    setScanStatus(`Removed ${d.removed} files from the index.`);
+    const d = await postJSON("/api/roots/remove", { folder: r.path });
+    toast(`Removed ${plural(d.removed, "file")} from the index.`);
   } catch (e) {
-    setScanStatus(e.message, true);
+    toast(e.message, true);
   }
   await loadRoots();
   await runSearch(false);
   refreshIndex();
 }
 
-$("rescanAllBtn").addEventListener("click", async () => {
+async function rescanAll() {
   $("rescanAllBtn").disabled = true;
-  setScanStatus("Rescanning all folders...");
+  setScanStatus("Rescanning all folders…");
   try {
     const d = await api("/api/rescan", { method: "POST" });
     const parts = d.roots.map((r) =>
       r.unavailable ? `${r.root}: unavailable, left as it was`
         : r.error ? `${r.root}: ${r.error}`
-        : `${r.root}: ${r.added} new, ${r.updated} changed, ${r.removed} removed`
-    );
-    setScanStatus(parts.length ? parts.join("  |  ") : "No folders to rescan yet.");
+          : `${r.root}: ${n(r.added)} new, ${n(r.updated)} changed, ${n(r.removed)} removed`);
+    setScanStatus(parts.length ? parts.join(" · ") : "No folders to rescan yet.");
     await loadRoots();
     await runSearch(false);
     wasRunning = true;
@@ -533,16 +781,16 @@ $("rescanAllBtn").addEventListener("click", async () => {
   } finally {
     $("rescanAllBtn").disabled = false;
   }
-});
+}
 
-$("resetBtn").addEventListener("click", async () => {
+async function resetIndex() {
   if (!confirm("Delete the whole search index and all previews?\n\nYour original files are not touched, but you will need to scan your folders again.")) return;
   $("resetBtn").disabled = true;
   try {
     await api("/api/index/reset", { method: "POST" });
-    setScanStatus("Index reset. Scan a folder to start again.");
+    toast("Index reset. Add a folder to start again.");
   } catch (e) {
-    setScanStatus(e.message, true);
+    toast(e.message, true);
   } finally {
     $("resetBtn").disabled = false;
   }
@@ -551,44 +799,85 @@ $("resetBtn").addEventListener("click", async () => {
   wasRunning = false;
   refreshIndex();
   refreshSemantic();
-});
+}
 
 /* ---------- wiring ---------- */
 
-$("folder").addEventListener("keydown", (e) => { if (e.key === "Enter") $("scanBtn").click(); });
+$("q").addEventListener("input", () => { renderActiveFilters(); scheduleSearch(); });
+$("q").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { clearTimeout(debounce); runSearch(false); }
+  if (e.key === "Escape" && $("q").value) { e.preventDefault(); $("q").value = ""; runSearch(false); }
+});
+document.addEventListener("keydown", (e) => {
+  const tag = (e.target.tagName || "").toLowerCase();
+  if (e.key === "/" && !["input", "textarea", "select"].includes(tag) && !$("textDialog").open) {
+    e.preventDefault();
+    $("q").focus();
+    $("q").select();
+  }
+});
+
+document.querySelectorAll(".chip").forEach((chip) => {
+  chip.addEventListener("click", () => { setType(chip.dataset.type); runSearch(false); });
+});
+$("datePreset").addEventListener("change", () => {
+  const custom = $("datePreset").value === "custom";
+  $("customDates").hidden = !custom;
+  if (custom) $("dateFrom").focus();
+  runSearch(false);
+});
+for (const id of ["dateFrom", "dateTo", "sort", "scope"]) $(id).addEventListener("change", () => runSearch(false));
+$("viewList").addEventListener("click", () => setView("list", true));
+$("viewGrid").addEventListener("click", () => setView("grid", true));
+$("clearBtn").addEventListener("click", clearAll);
+$("moreBtn").addEventListener("click", () => runSearch(true));
+$("indexPill").addEventListener("click", () => openManage());
+
+// Load the next page automatically when "Show more" scrolls into view.
+if ("IntersectionObserver" in window) {
+  new IntersectionObserver((entries) => {
+    if (entries.some((e) => e.isIntersecting) && !loading && !$("moreBtn").hidden) runSearch(true);
+  }, { rootMargin: "300px" }).observe($("moreBtn"));
+}
+
+$("scanBtn").addEventListener("click", () => scanFolder($("folder").value.trim()));
+$("folder").addEventListener("keydown", (e) => { if (e.key === "Enter") scanFolder($("folder").value.trim()); });
+$("rescanAllBtn").addEventListener("click", rescanAll);
+$("resetBtn").addEventListener("click", resetIndex);
 $("startBtn").addEventListener("click", () => indexAction("/api/index/start"));
 $("pauseBtn").addEventListener("click", () => indexAction("/api/index/pause"));
 $("retryBtn").addEventListener("click", () => indexAction("/api/index/retry"));
-$("dlgClose").addEventListener("click", () => $("textDialog").close());
-$("moreBtn").addEventListener("click", () => runSearch(true));
-$("q").addEventListener("input", scheduleSearch);
-$("q").addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(debounce); runSearch(false); } });
-for (const id of ["dateFrom", "dateTo", "sort", "statusFilter"]) $(id).addEventListener("change", () => runSearch(false));
-$("clearBtn").addEventListener("click", () => {
-  $("q").value = ""; $("dateFrom").value = ""; $("dateTo").value = ""; $("sort").value = "relevance";
-  $("statusFilter").value = "";
-  $("mode").value = "auto";
-  $("scope").value = "";
-  document.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c.dataset.type === ""));
-  activeType = "";
-  $("q").focus();
-  runSearch(false);
+
+$("semDownloadBtn").addEventListener("click", () => {
+  const size = (lastSem && lastSem.approx_mb) || 600;
+  if (confirm(`Download the image-understanding model (about ${size} MB) from huggingface.co?\n\nThis is the only download the app makes. After it finishes, everything runs offline.`)) {
+    semAction("/api/semantic/download");
+  }
 });
-document.querySelectorAll(".chip").forEach((chip) => {
-  chip.addEventListener("click", () => {
-    document.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
-    chip.classList.add("active");
-    activeType = chip.dataset.type;
-    runSearch(false);
-  });
+$("semStartBtn").addEventListener("click", () => semAction("/api/semantic/start"));
+$("semPauseBtn").addEventListener("click", () => semAction("/api/semantic/pause"));
+$("semRetryBtn").addEventListener("click", () => semAction("/api/semantic/retry"));
+$("mode").addEventListener("change", () => { setMode($("mode").value); runSearch(false); });
+
+$("autoEnabled").addEventListener("change", saveAutoscan);
+$("autoMinutes").addEventListener("change", saveAutoscan);
+$("excludeAdd").addEventListener("click", addExclude);
+$("excludeInput").addEventListener("keydown", (e) => { if (e.key === "Enter") addExclude(); });
+
+$("dlgClose").addEventListener("click", () => $("textDialog").close());
+$("dlgCopy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("dlgText").textContent); toast("Text copied"); }
+  catch { toast("Could not copy. Select the text and press Ctrl+C.", true); }
 });
 
 (async () => {
-  const roots = await loadRoots();
-  if (roots.length && !$("folder").value) $("folder").value = roots[0].path;
+  setView(state.viewChosen ? state.view : "list", false);
+  $("mode").value = state.mode;
+  await loadRoots();
   loadSettings();
   const data = await runSearch(false);
-  if (data && data.total > 0) $("manage").open = false; // already indexed: keep the search front and centre
+  // First run: open setup. Already indexed: keep the search front and centre.
+  $("manage").open = !(data && data.total > 0);
   refreshIndex();
   refreshSemantic();
 })();

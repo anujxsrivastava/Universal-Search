@@ -1,0 +1,5 @@
+{
+  "compilerOptions": { "target": "ES2020", "checkJs": false },
+  "include": ["static/**/*.js"],
+  "exclude": [".venv", "node_modules", "data"]
+}

@@ -18,7 +18,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -131,6 +131,26 @@ def _rescan_all() -> list[dict]:
     worker.start()
     semantic_worker.start()
     return out
+
+
+# Universal Search uses no service worker. If another app you ran on this address (127.0.0.1:8000)
+# left one behind, the browser keeps using it and shows "This site can't be reached". Serving this
+# replacement makes the browser swap the old worker for one that removes itself and reloads the page.
+SW_CLEANUP = """// Universal Search does not use a service worker. This one only removes a leftover worker from another app.
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    await self.registration.unregister();
+    const windows = await self.clients.matchAll({ type: 'window' });
+    windows.forEach((w) => w.navigate(w.url));
+  })());
+});
+"""
+
+
+@app.get("/sw.js")
+def sw_cleanup():
+    return Response(SW_CLEANUP, media_type="application/javascript", headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/scan")

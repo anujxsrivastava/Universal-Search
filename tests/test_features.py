@@ -368,6 +368,14 @@ class ApiTests(Base):
         with self.assertRaises(self.main.HTTPException):
             self.main.api_settings_autoscan(self.main.AutoScanRequest(enabled=True, minutes=0))
 
+    def test_a_leftover_service_worker_from_another_app_removes_itself(self):
+        r = self.main.sw_cleanup()
+        body = r.body.decode() if isinstance(r.body, bytes) else r.body
+        self.assertIn("registration.unregister()", body)
+        self.assertIn("skipWaiting", body)
+        self.assertEqual(r.media_type, "application/javascript")
+        self.assertNotIn("fetch", body.replace("// Universal Search does not use", ""))  # never intercepts requests
+
     def test_status_polling_is_kept_out_of_the_log(self):
         import logging
 

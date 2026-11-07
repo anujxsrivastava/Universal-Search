@@ -3,112 +3,169 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AI Universal Personal Search</title>
+  <title>Universal Search</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <h1>Universal Search</h1>
-    <p class="tagline">Find anything you saved, using the way you remember it. Everything stays on this computer.</p>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      </span>
+      <div>
+        <h1>Universal Search</h1>
+        <p class="tagline">Private search for your files. Nothing leaves this computer.</p>
+      </div>
+    </div>
+    <button id="indexPill" class="pill" type="button" title="Open folders and indexing">
+      <span class="dot" aria-hidden="true"></span><span id="indexPillText">Loading…</span>
+    </button>
   </header>
 
   <main>
-    <section class="panel">
-      <input id="q" type="search" autofocus autocomplete="off" spellcheck="false"
-             placeholder="Search files, text inside screenshots and PDFs...  e.g.  trigonometry formula   or   &quot;college farewell&quot;">
-      <div class="row filters">
-        <button class="chip active" data-type="">All</button>
-        <button class="chip" data-type="image">Images</button>
-        <button class="chip" data-type="pdf">PDFs</button>
-        <button class="chip" data-type="document">Documents</button>
-        <label class="inline">From <input type="date" id="dateFrom"></label>
-        <label class="inline">To <input type="date" id="dateTo"></label>
-        <select id="scope" aria-label="Search in folder" title="Show only files from one scanned folder">
-          <option value="">All folders</option>
-        </select>
-        <select id="mode" aria-label="Search mode" hidden>
-          <option value="auto">Text and meaning</option>
-          <option value="keyword">Text only</option>
-          <option value="semantic">Meaning only (images)</option>
-        </select>
-        <select id="statusFilter" aria-label="Filter by indexing status">
-          <option value="">Any status</option>
-          <option value="failed">Failed</option>
-          <option value="needs_ocr">Needs OCR</option>
-          <option value="pending">Waiting</option>
-          <option value="skipped">Skipped</option>
-        </select>
-        <select id="sort" aria-label="Sort order">
-          <option value="relevance">Best match</option>
-          <option value="newest">Newest first</option>
-          <option value="oldest">Oldest first</option>
-        </select>
-        <button id="clearBtn" class="secondary">Clear</button>
+    <section class="search-area" aria-label="Search">
+      <div class="searchbox">
+        <svg class="search-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="q" type="search" autofocus autocomplete="off" spellcheck="false" aria-label="Search"
+               placeholder="Search inside screenshots, PDFs and documents… e.g. salary calculation">
+        <kbd class="kbd-hint" title="Press / to search">/</kbd>
       </div>
-      <p id="resultInfo" class="status"></p>
-      <div id="results" class="list"></div>
-      <button id="moreBtn" class="secondary more-btn" hidden>Show more</button>
-    </section>
 
-    <details id="manage" class="panel" open>
-      <summary>Folders and indexing</summary>
-
-      <label for="folder">Add or rescan a folder</label>
-      <div class="row">
-        <input id="folder" type="text" placeholder="C:\Users\You\Pictures">
-        <button id="scanBtn">Scan</button>
-        <button id="rescanAllBtn" class="secondary">Rescan all</button>
-      </div>
-      <p id="status" class="status"></p>
-      <p class="status">Supported: images (JPG, PNG, WebP, BMP, GIF, TIFF; HEIC needs pillow-heif), PDF, TXT, MD, DOCX, XLSX, PPTX. Not yet: DOC, XLS, PPT. Text in images is read in English.</p>
-      <div id="roots" class="roots"></div>
-
-      <div class="settings">
-        <strong>Skip folders</strong>
-        <p class="status">Leave out folders you do not want searched, by name (for example node_modules) or by full path. Files already indexed there are removed from the index; your files are never touched.</p>
-        <div class="row">
-          <input id="excludeInput" type="text" placeholder="node_modules   or   D:\Downloads\my-project">
-          <button id="excludeAdd" class="secondary">Skip this folder</button>
+      <div class="toolbar">
+        <div class="seg" role="group" aria-label="File type">
+          <button class="chip active" type="button" data-type="" aria-pressed="true">All</button>
+          <button class="chip" type="button" data-type="image" aria-pressed="false">Images</button>
+          <button class="chip" type="button" data-type="pdf" aria-pressed="false">PDFs</button>
+          <button class="chip" type="button" data-type="document" aria-pressed="false">Documents</button>
         </div>
-        <div id="excludes" class="chips"></div>
-        <div class="row autoscan">
-          <label class="inline"><input type="checkbox" id="autoEnabled"> Rescan folders automatically every</label>
-          <input id="autoMinutes" type="number" min="1" max="1440" value="10" aria-label="Minutes between rescans">
-          <span class="status">minutes</span>
-          <button id="autoSave" class="secondary">Save</button>
-        </div>
-        <p id="autoStatus" class="status"></p>
-      </div>
-
-      <div class="row between index-head">
-        <strong>Indexing</strong>
-        <div class="row">
-          <button id="startBtn" class="secondary">Start</button>
-          <button id="pauseBtn" class="secondary">Pause</button>
-          <button id="retryBtn" class="secondary">Retry failed</button>
-        </div>
-      </div>
-      <div class="bar"><div id="barFill"></div></div>
-      <p id="indexStatus" class="status"></p>
-      <p id="ocrStatus" class="status"></p>
-
-      <div class="semantic">
-        <div class="row between index-head">
-          <strong>Search by meaning (images)</strong>
-          <div class="row">
-            <button id="semDownloadBtn" class="secondary">Download model</button>
-            <button id="semStartBtn" class="secondary">Start</button>
-            <button id="semPauseBtn" class="secondary">Pause</button>
-            <button id="semRetryBtn" class="secondary">Retry failed</button>
+        <div class="tools">
+          <select id="datePreset" aria-label="Date modified">
+            <option value="">Any time</option>
+            <option value="7">Last 7 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="365">Last 12 months</option>
+            <option value="custom">Custom range…</option>
+          </select>
+          <select id="scope" aria-label="Folder">
+            <option value="">All folders</option>
+          </select>
+          <select id="sort" aria-label="Sort order">
+            <option value="relevance">Best match</option>
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+          </select>
+          <div class="seg view-toggle" role="group" aria-label="Layout">
+            <button id="viewList" class="icon-btn active" type="button" title="List view" aria-pressed="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+            </button>
+            <button id="viewGrid" class="icon-btn" type="button" title="Grid view" aria-pressed="false">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            </button>
           </div>
         </div>
-        <div class="bar"><div id="semBar"></div></div>
-        <p id="semStatus" class="status"></p>
-        <p id="semHelp" class="status"></p>
+      </div>
+
+      <div id="customDates" class="custom-dates" hidden>
+        <label>From <input type="date" id="dateFrom"></label>
+        <label>To <input type="date" id="dateTo"></label>
+      </div>
+    </section>
+
+    <section class="results-area" aria-label="Results">
+      <div class="result-head">
+        <p id="resultInfo" class="status" aria-live="polite"></p>
+        <div id="activeFilters" class="active-filters"></div>
+        <button id="clearBtn" class="link-btn" type="button" hidden>Clear all</button>
+      </div>
+      <div id="results" class="list"></div>
+      <button id="moreBtn" class="secondary more-btn" type="button" hidden>Show more</button>
+    </section>
+
+    <details id="manage" class="manage">
+      <summary>
+        <span class="summary-title">Folders and indexing</span>
+        <span id="manageSub" class="summary-sub"></span>
+      </summary>
+
+      <div id="stats" class="stats"></div>
+
+      <div class="manage-grid">
+        <section class="card">
+          <div class="card-head">
+            <h2>Folders</h2>
+            <button id="rescanAllBtn" class="secondary small" type="button">Rescan all</button>
+          </div>
+          <div id="roots" class="roots"></div>
+          <div class="row add-folder">
+            <input id="folder" type="text" placeholder="Add a folder, e.g. C:\Users\You\Pictures" aria-label="Folder path to add">
+            <button id="scanBtn" class="primary" type="button">Add &amp; scan</button>
+          </div>
+          <p id="status" class="status"></p>
+          <details class="help">
+            <summary>Which files are supported?</summary>
+            <p>Images (JPG, PNG, WebP, BMP, GIF, TIFF; HEIC needs pillow-heif), PDF, TXT, MD, DOCX, XLSX, PPTX.
+               Not yet: DOC, XLS, PPT. Text in images is read in English.</p>
+          </details>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>Text indexing</h2>
+            <div class="row">
+              <button id="startBtn" class="secondary small" type="button" hidden>Start</button>
+              <button id="pauseBtn" class="secondary small" type="button" hidden>Pause</button>
+              <button id="retryBtn" class="secondary small" type="button" hidden>Retry failed</button>
+            </div>
+          </div>
+          <div class="bar"><div id="barFill"></div></div>
+          <p id="indexStatus" class="status"></p>
+          <p id="ocrStatus" class="status faint"></p>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>Search by meaning <span class="tag">images</span></h2>
+            <div class="row">
+              <button id="semDownloadBtn" class="primary small" type="button" hidden>Download model</button>
+              <button id="semStartBtn" class="secondary small" type="button" hidden>Start</button>
+              <button id="semPauseBtn" class="secondary small" type="button" hidden>Pause</button>
+              <button id="semRetryBtn" class="secondary small" type="button" hidden>Retry failed</button>
+            </div>
+          </div>
+          <div class="bar"><div id="semBar"></div></div>
+          <p id="semStatus" class="status"></p>
+          <p id="semHelp" class="status"></p>
+          <label id="modeRow" class="field" hidden>
+            <span>When searching, match</span>
+            <select id="mode" aria-label="Search mode">
+              <option value="auto">Text and meaning</option>
+              <option value="keyword">Text only</option>
+              <option value="semantic">Meaning only (images)</option>
+            </select>
+          </label>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>Settings</h2></div>
+          <div class="row autoscan">
+            <label class="check"><input type="checkbox" id="autoEnabled"> Rescan automatically every</label>
+            <input id="autoMinutes" type="number" min="1" max="1440" value="10" aria-label="Minutes between rescans">
+            <span class="faint">min</span>
+          </div>
+          <p id="autoStatus" class="status"></p>
+
+          <h3>Skip folders</h3>
+          <p class="status">By name (e.g. node_modules) or full path. Already indexed files there are removed from the index; files on disk are never touched.</p>
+          <div class="row">
+            <input id="excludeInput" type="text" placeholder="node_modules  or  D:\Downloads\my-project" aria-label="Folder to skip">
+            <button id="excludeAdd" class="secondary" type="button">Skip</button>
+          </div>
+          <div id="excludes" class="chips"></div>
+        </section>
       </div>
 
       <div class="danger">
-        <button id="resetBtn" class="secondary danger-btn">Reset search index</button>
+        <button id="resetBtn" class="secondary danger-btn small" type="button">Reset search index</button>
         <span class="status">Deletes the index and previews. Your original files are never touched.</span>
       </div>
     </details>
@@ -117,11 +174,16 @@
   <dialog id="textDialog">
     <div class="dialog-head">
       <strong id="dlgTitle"></strong>
-      <button id="dlgClose" class="secondary">Close</button>
+      <div class="row">
+        <button id="dlgCopy" class="secondary small" type="button">Copy text</button>
+        <button id="dlgClose" class="secondary small" type="button">Close</button>
+      </div>
     </div>
     <p id="dlgMeta" class="status"></p>
     <pre id="dlgText"></pre>
   </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
 
   <script src="app.js"></script>
 </body>

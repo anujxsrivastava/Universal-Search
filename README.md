@@ -107,3 +107,7 @@ Optional environment variables: `OCR_ENGINE` (`rapidocr` or `tesseract`), `TESSE
 ```
 python -m unittest discover -s tests -v
 ```
+
+## Troubleshooting
+- **"This site can't be reached" / ERR_FAILED, although the terminal says the server is running:** an old *service worker* from another app you once ran on `127.0.0.1:8000` is still registered in your browser (DevTools > Network then shows requests started by `sw.js`). The app now serves a replacement `/sw.js` that removes it, so reloading the page once or twice fixes it. To fix it by hand: open DevTools (F12) > Application > Service workers > Unregister, or open the page in a private window, or use another port (`--port 8765`).
+- **Red errors in VS Code for `static/app.js`:** if you copy code from a chat, the backticks can change. Download the file instead of pasting it. `jsconfig.json` keeps the editor from mixing this file with other JavaScript in the folder.
