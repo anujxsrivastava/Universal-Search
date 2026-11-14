@@ -41,6 +41,9 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 - **Skip folders** (in *Folders and indexing*): add a folder name (`node_modules`) or a full path (`D:\Downloads\my-project`). Matching folders are left out of every scan, and anything already indexed there is removed from the index right away. A rule applies to any folder with that name anywhere in the path. Removing a rule does not bring files back until you rescan.
 - **Automatic rescan** (on by default, every 10 minutes while the app is open): finds new, changed and deleted files in every available folder. Change or turn it off in the same section.
 
+## Results list
+Results are shown in pages of 10 by default. Use **Rows per page** (10, 20, 50 or 100) at the bottom of the list; the choice is remembered in the browser. With many pages you can type a page number and press Enter. A new search or filter always starts at page 1, and a background refresh (for example when indexing finishes) keeps you on the page you are reading.
+
 ## Searching
 Type in the search box; results update as you type.
 - Several words must all appear: `salary calculation`

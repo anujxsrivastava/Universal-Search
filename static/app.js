@@ -2,7 +2,7 @@
 // Universal Search — front end. Same API as before; only the UI changed.
 
 const $ = (id) => document.getElementById(id);
-const PAGE = 30;
+const PAGE_SIZES = [10, 20, 50, 100]; // rows per page; the first is the default
 const MARK_START = "\x02";
 const MARK_END = "\x03";
 const STATUS_LABEL = { done: "text ready", pending: "waiting", failed: "failed", needs_ocr: "needs OCR", skipped: "skipped" };
@@ -20,7 +20,10 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
 };
 
+const savedPageSize = Number(store.get("us.pageSize", String(PAGE_SIZES[0])));
 const state = {
+  page: 1,
+  pageSize: PAGE_SIZES.includes(savedPageSize) ? savedPageSize : PAGE_SIZES[0],
   type: "",
   status: "",
   view: store.get("us.view", "list"),
@@ -30,8 +33,6 @@ const state = {
 };
 
 let searchSeq = 0;
-let shown = 0;
-let loading = false;
 let debounce = null;
 let pollTimer = null;
 let wasRunning = false;
@@ -224,7 +225,7 @@ function dateRange() {
 }
 
 function searchUrl(offset) {
-  const p = new URLSearchParams({ q: $("q").value, sort: $("sort").value, limit: PAGE, offset });
+  const p = new URLSearchParams({ q: $("q").value, sort: $("sort").value, limit: state.pageSize, offset });
   if (state.type) p.set("type", state.type);
   const { from, to } = dateRange();
   if (from) p.set("date_from", from);
@@ -255,21 +256,26 @@ function emptyState(data, hasQuery) {
   return box;
 }
 
-async function runSearch(append = false) {
+// keepPage=false starts again from page 1 (a new search or filter); true stays where the user is.
+async function runSearch(keepPage = false) {
   const seq = ++searchSeq;
   const list = $("results");
   const info = $("resultInfo");
-  loading = true;
-  if (!append) list.classList.add("is-loading");
+  if (!keepPage) state.page = 1;
+  list.classList.add("is-loading");
   try {
-    const data = await api(searchUrl(append ? shown : 0));
+    const data = await api(searchUrl((state.page - 1) * state.pageSize));
     if (seq !== searchSeq) return data; // a newer search already started
+    const pages = Math.max(1, Math.ceil(data.total / state.pageSize));
+    if (data.total > 0 && state.page > pages) { // the list got shorter (files removed): go to its last page
+      state.page = pages;
+      return runSearch(true);
+    }
     const hasQuery = $("q").value.trim() !== "";
-    if (!append) { list.replaceChildren(); shown = 0; }
-    if (!append && data.total === 0) list.appendChild(emptyState(data, hasQuery));
+    list.replaceChildren();
+    if (data.total === 0) list.appendChild(emptyState(data, hasQuery));
     for (const f of data.results) list.appendChild(buildResult(f));
-    shown += data.results.length;
-    $("moreBtn").hidden = shown >= data.total;
+    renderPager(data.total);
 
     let msg = "";
     if (data.total > 0) {
@@ -287,7 +293,83 @@ async function runSearch(append = false) {
   } catch (e) {
     if (seq === searchSeq) { info.textContent = e.message; info.className = "status error"; }
   } finally {
-    if (seq === searchSeq) { loading = false; list.classList.remove("is-loading"); }
+    if (seq === searchSeq) list.classList.remove("is-loading");
+  }
+}
+
+/* ---------- pagination ---------- */
+
+// Which page buttons to show: first, last, and the pages around the current one, with "…" for gaps.
+function pageList(page, pages) {
+  if (pages <= 7) return Array.from({ length: pages }, (_, i) => i + 1);
+  const keep = new Set([1, pages, page - 1, page, page + 1]);
+  if (page <= 3) { keep.add(2); keep.add(3); keep.add(4); }
+  if (page >= pages - 2) { keep.add(pages - 1); keep.add(pages - 2); keep.add(pages - 3); }
+  const nums = [...keep].filter((p) => p >= 1 && p <= pages).sort((a, b) => a - b);
+  const out = [];
+  nums.forEach((p, i) => {
+    if (i) {
+      const gap = p - nums[i - 1];
+      if (gap === 2) out.push(nums[i - 1] + 1); // a one-page gap shows the page, not "…"
+      else if (gap > 2) out.push("…");
+    }
+    out.push(p);
+  });
+  return out;
+}
+
+function goToPage(page) {
+  state.page = Math.max(1, page);
+  $("results").scrollIntoView({ behavior: "smooth", block: "start" });
+  runSearch(true);
+}
+
+function renderPager(total) {
+  const pager = $("pager");
+  const nav = $("pagerNav");
+  nav.replaceChildren();
+  pager.hidden = total <= PAGE_SIZES[0]; // a short list needs no pager
+  if (pager.hidden) return;
+
+  const size = state.pageSize;
+  const pages = Math.ceil(total / size);
+  const from = (state.page - 1) * size + 1;
+  const to = Math.min(state.page * size, total);
+  $("pagerInfo").textContent = `Showing ${n(from)}–${n(to)} of ${n(total)}`;
+  $("pageSize").value = String(size);
+  if (pages <= 1) return;
+
+  const btn = (label, page, title, { current = false, disabled = false } = {}) => {
+    const b = el("button", "", label);
+    b.type = "button";
+    b.title = title;
+    b.setAttribute("aria-label", title);
+    if (current) b.setAttribute("aria-current", "page");
+    b.disabled = disabled;
+    b.addEventListener("click", () => goToPage(page));
+    return b;
+  };
+  nav.appendChild(btn("‹ Prev", state.page - 1, "Previous page", { disabled: state.page <= 1 }));
+  for (const p of pageList(state.page, pages)) {
+    if (p === "…") nav.appendChild(el("span", "gap", "…"));
+    else nav.appendChild(btn(String(p), p, `Page ${p}`, { current: p === state.page }));
+  }
+  nav.appendChild(btn("Next ›", state.page + 1, "Next page", { disabled: state.page >= pages }));
+
+  if (pages > 7) { // with many pages, let people type the page they want
+    const jump = el("input", "jump");
+    jump.type = "number";
+    jump.min = "1";
+    jump.max = String(pages);
+    jump.placeholder = "Page";
+    jump.setAttribute("aria-label", `Go to page (1 to ${pages})`);
+    jump.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      const p = parseInt(jump.value, 10);
+      if (p >= 1 && p <= pages) goToPage(p);
+      else toast(`Enter a page from 1 to ${n(pages)}.`, true);
+    });
+    nav.appendChild(jump);
   }
 }
 
@@ -512,7 +594,7 @@ async function refreshIndex() {
   try {
     const s = await api("/api/index/status");
     renderIndex(s);
-    if (!s.running && wasRunning) await runSearch(false); // indexing finished: show final results
+    if (!s.running && wasRunning) await runSearch(true); // indexing finished: refresh this page
     wasRunning = s.running;
     pollTimer = setTimeout(refreshIndex, s.running ? 1500 : 30000);
   } catch (e) {
@@ -619,7 +701,7 @@ async function refreshSemantic() {
     const s = await api("/api/semantic/status");
     renderSemantic(s);
     const busy = s.running || s.download.running;
-    if (!busy && semWasBusy) await runSearch(false); // new image data: refresh results
+    if (!busy && semWasBusy) await runSearch(true); // new image data: refresh this page
     semWasBusy = busy;
     semTimer = setTimeout(refreshSemantic, busy ? 1500 : 30000);
   } catch (e) {
@@ -830,15 +912,13 @@ for (const id of ["dateFrom", "dateTo", "sort", "scope"]) $(id).addEventListener
 $("viewList").addEventListener("click", () => setView("list", true));
 $("viewGrid").addEventListener("click", () => setView("grid", true));
 $("clearBtn").addEventListener("click", clearAll);
-$("moreBtn").addEventListener("click", () => runSearch(true));
+$("pageSize").addEventListener("change", () => {
+  state.pageSize = Number($("pageSize").value) || PAGE_SIZES[0];
+  store.set("us.pageSize", String(state.pageSize));
+  runSearch(false);
+  $("results").scrollIntoView({ behavior: "smooth", block: "start" });
+});
 $("indexPill").addEventListener("click", () => openManage());
-
-// Load the next page automatically when "Show more" scrolls into view.
-if ("IntersectionObserver" in window) {
-  new IntersectionObserver((entries) => {
-    if (entries.some((e) => e.isIntersecting) && !loading && !$("moreBtn").hidden) runSearch(true);
-  }, { rootMargin: "300px" }).observe($("moreBtn"));
-}
 
 $("scanBtn").addEventListener("click", () => scanFolder($("folder").value.trim()));
 $("folder").addEventListener("keydown", (e) => { if (e.key === "Enter") scanFolder($("folder").value.trim()); });
@@ -873,6 +953,7 @@ $("dlgCopy").addEventListener("click", async () => {
 (async () => {
   setView(state.viewChosen ? state.view : "list", false);
   $("mode").value = state.mode;
+  $("pageSize").value = String(state.pageSize);
   await loadRoots();
   loadSettings();
   const data = await runSearch(false);

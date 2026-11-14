@@ -78,7 +78,20 @@
         <button id="clearBtn" class="link-btn" type="button" hidden>Clear all</button>
       </div>
       <div id="results" class="list"></div>
-      <button id="moreBtn" class="secondary more-btn" type="button" hidden>Show more</button>
+      <nav id="pager" class="pager" aria-label="Pagination" hidden>
+        <div class="pager-left">
+          <span id="pagerInfo"></span>
+          <label>Rows per page
+            <select id="pageSize" aria-label="Rows per page">
+              <option value="10">10</option>
+              <option value="20">20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
+          </label>
+        </div>
+        <div id="pagerNav" class="pager-nav"></div>
+      </nav>
     </section>
 
     <details id="manage" class="manage">
