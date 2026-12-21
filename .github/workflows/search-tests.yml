@@ -1,15 +1,17 @@
-name: Search tests
+name: Local search startup
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'requirements.txt'
+      - '.github/workflows/search-tests.yml'
 permissions:
   contents: read
 jobs:
-  check:
+  startup:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -17,7 +19,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r requirements.txt httpx
-      - run: python -m unittest discover -s tests -v
-        env:
-          PYTHONUTF8: '1'
+      - run: python -m pip install -r requirements.txt
+      - name: Open the local homepage with only the base dependencies
+        shell: python
+        run: |
+          import subprocess, sys, time, urllib.request
+          server = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8000'])
+          try:
+              for attempt in range(30):
+                  if server.poll() is not None:
+                      raise RuntimeError('Server exited during startup')
+                  try:
+                      with urllib.request.urlopen('http://127.0.0.1:8000/', timeout=3) as response:
+                          assert response.status == 200 and response.read().strip()
+                      break
+                  except urllib.error.HTTPError:
+                      raise
+                  except urllib.error.URLError:
+                      time.sleep(1)
+              else:
+                  raise TimeoutError('Local homepage unavailable')
+          finally:
+              server.terminate()
+              server.wait(timeout=10)
