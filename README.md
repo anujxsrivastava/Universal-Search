@@ -3,6 +3,14 @@
 Local-first, privacy-focused search across photos, screenshots, PDFs and documents.
 Nothing is uploaded; the server binds to `127.0.0.1` only. The app makes no network connections while you use it, except the model download you start yourself for search by meaning. (`pip` contacts the package index only during setup, on the first start or when `requirements.txt` changes.)
 
+## Try a search after setup
+
+1. Create a test folder with a PDF and a screenshot containing the phrase **orchid invoice**. Enable [OCR](#ocr-setup-needed-for-images-and-scanned-pdfs) for the screenshot.
+2. Scan the folder and search for the phrase. Check the extracted text on both results.
+3. Move the PDF out of the test folder and rescan. Only the screenshot should remain in the results for that folder.
+
+**Data flow** · Local files → text extraction and OCR → SQLite index → FastAPI → browser results.
+
 ## Roadmap
 1. Local web prototype (Python 3.10+, FastAPI, HTML/CSS/JS) - **Milestone 1 done**
    - **Milestone 2 done:** SQLite index (`data/index.db`), incremental rescans, deleted files drop out
