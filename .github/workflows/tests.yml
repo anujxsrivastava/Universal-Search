@@ -1,5 +1,7 @@
 name: tests
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ${{ matrix.os }}
@@ -14,4 +16,14 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -r requirements.txt numpy
+      # The default Windows TEMP may use an 8.3 alias, while the index
+      # stores resolved paths. Give fixtures one absolute directory.
+      - name: Use the runner temporary directory for Windows fixtures
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = (Get-Item -LiteralPath $env:RUNNER_TEMP).FullName
+          "TMPDIR=$root" >> $env:GITHUB_ENV
+          "TEMP=$root" >> $env:GITHUB_ENV
+          "TMP=$root" >> $env:GITHUB_ENV
       - run: python -m unittest discover -s tests -v
