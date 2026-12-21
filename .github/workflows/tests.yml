@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install -r requirements.txt numpy
+      - run: python -m pip install -r requirements.txt numpy coverage
       # The default Windows TEMP may use an 8.3 alias, while the index
       # stores resolved paths. Give fixtures one absolute directory.
       - name: Use the runner temporary directory for Windows fixtures
@@ -26,4 +26,5 @@ jobs:
           "TMPDIR=$root" >> $env:GITHUB_ENV
           "TEMP=$root" >> $env:GITHUB_ENV
           "TMP=$root" >> $env:GITHUB_ENV
-      - run: python -m unittest discover -s tests -v
+      - run: coverage run --source=app -m unittest discover -s tests -v
+      - run: coverage report

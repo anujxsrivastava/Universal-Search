@@ -1,5 +1,7 @@
 # AI Universal Personal Search
 
+[![CI](https://github.com/anujxsrivastava/Universal-Search/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/anujxsrivastava/Universal-Search/actions/workflows/tests.yml)
+
 Local-first, privacy-focused search across photos, screenshots, PDFs and documents.
 Nothing is uploaded; the server binds to `127.0.0.1` only. The app makes no network connections while you use it, except the model download you start yourself for search by meaning. (`pip` contacts the package index only during setup, on the first start or when `requirements.txt` changes.)
 
