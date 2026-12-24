@@ -548,6 +548,9 @@ class SemanticWorker:
     def _run(self) -> None:
         try:
             embed_pending(self._stop, lambda n: setattr(self, "_current", n), busy=self._busy)
+            if not self._stop.is_set():
+                from . import document_semantic
+                document_semantic.embed_pending(self._stop)
         except Exception as e:
             self._last_error = f"{type(e).__name__}: {e}"
             log.exception("Semantic worker stopped by an error")
@@ -559,6 +562,9 @@ class SemanticWorker:
         model = _override.model_id if _override is not None else model_id(variant)
         with db.connect() as conn:
             c = counts(conn, model)
+            c["documents_embedded"] = conn.execute(
+                "SELECT count(*) FROM document_vectors WHERE model=? AND vectors IS NOT NULL", (model,)
+            ).fetchone()[0]
         return {
             "variant": variant,
             "approx_mb": APPROX_MB[variant],

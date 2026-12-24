@@ -53,7 +53,7 @@ def sync_folder(conn: sqlite3.Connection, result: ScanResult) -> dict:
             elif row["size"] != f.size or row["mtime_ns"] != f.mtime_ns:
                 conn.execute(
                     """UPDATE files SET size=?, mtime_ns=?, modified=?, status='pending',
-                       attempts=0, retry_after=NULL, indexed_at=? WHERE id=?""",
+                       attempts=0, retry_after=NULL, sha256=NULL, indexed_at=? WHERE id=?""",
                     (f.size, f.mtime_ns, f.modified, now, row["id"]),
                 )
                 conn.execute("DELETE FROM content WHERE file_id = ?", (row["id"],))

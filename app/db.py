@@ -101,6 +101,27 @@ MIGRATIONS = [
         value TEXT NOT NULL
     );
     """,
+    # 7: content hashes, document meaning vectors and vocabulary for typo correction.
+    """
+    ALTER TABLE files ADD COLUMN sha256 TEXT;
+    CREATE INDEX idx_files_sha256 ON files(sha256);
+    CREATE VIRTUAL TABLE files_vocab USING fts5vocab(files_fts, 'row');
+    CREATE TABLE document_vectors (
+        file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+        model TEXT NOT NULL,
+        mtime_ns INTEGER NOT NULL,
+        content_version TEXT NOT NULL,
+        vectors BLOB,
+        dim INTEGER NOT NULL,
+        error TEXT
+    );
+    CREATE TRIGGER document_vectors_content_update AFTER UPDATE ON content BEGIN
+        DELETE FROM document_vectors WHERE file_id = new.file_id;
+    END;
+    CREATE TRIGGER document_vectors_content_delete AFTER DELETE ON content BEGIN
+        DELETE FROM document_vectors WHERE file_id = old.file_id;
+    END;
+    """,
 ]
 
 FTS_MIGRATION = 3  # first migration that needs SQLite FTS5

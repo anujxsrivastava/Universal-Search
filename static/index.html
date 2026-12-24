@@ -137,7 +137,7 @@
 
         <section class="card">
           <div class="card-head">
-            <h2>Search by meaning <span class="tag">images</span></h2>
+            <h2>Search by meaning <span class="tag">photos and documents</span></h2>
             <div class="row">
               <button id="semDownloadBtn" class="primary small" type="button" hidden>Download model</button>
               <button id="semStartBtn" class="secondary small" type="button" hidden>Start</button>
@@ -153,7 +153,7 @@
             <select id="mode" aria-label="Search mode">
               <option value="auto">Text and meaning</option>
               <option value="keyword">Text only</option>
-              <option value="semantic">Meaning only (images)</option>
+              <option value="semantic">Meaning only (photos and documents)</option>
             </select>
           </label>
         </section>
@@ -177,6 +177,11 @@
         </section>
       </div>
 
+      <section class="card">
+        <div class="card-head"><h2>Exact duplicates</h2><button id="duplicateScan" class="secondary" type="button">Find duplicates</button></div>
+        <p class="status">Compares SHA-256 content hashes of same-size files. Nothing is deleted.</p>
+        <div id="duplicateResults" aria-live="polite"></div>
+      </section>
       <div class="danger">
         <button id="resetBtn" class="secondary danger-btn small" type="button">Reset search index</button>
         <span class="status">Deletes the index and previews. Your original files are never touched.</span>

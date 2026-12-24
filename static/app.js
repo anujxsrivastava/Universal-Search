@@ -285,6 +285,7 @@ async function runSearch(keepPage = false) {
     if (data.pending > 0 && (hasQuery || data.total === 0)) {
       msg += `${msg ? " · " : ""}${n(data.pending)} still being indexed, more may appear`;
     }
+    if (data.corrected_query) msg += ` · Showing matches for “${data.corrected_query}”`;
     if (data.semantic_error) msg += ` · Picture search unavailable: ${data.semantic_error}`;
     info.textContent = msg;
     info.className = "status";
@@ -688,7 +689,8 @@ function renderSemantic(s) {
   $("semPauseBtn").disabled = Boolean(s.pausing);
   $("semRetryBtn").hidden = !s.ready || s.running || s.failed === 0;
 
-  state.modeAvailable = Boolean(s.ready && s.embedded > 0);
+  state.modeAvailable = Boolean(s.ready && (s.embedded > 0 || s.documents_embedded > 0));
+  if (s.documents_embedded) $("semStatus").textContent += " · " + plural(s.documents_embedded, "document") + " indexed (experimental)";
   $("modeRow").hidden = !state.modeAvailable;
 
   renderStats();
@@ -962,3 +964,20 @@ $("dlgCopy").addEventListener("click", async () => {
   refreshIndex();
   refreshSemantic();
 })();
+
+
+$("duplicateScan").addEventListener("click", async () => {
+  const button = $("duplicateScan"), output = $("duplicateResults");
+  button.disabled = true;
+  output.textContent = "Checking identical file contents…";
+  try {
+    const data = await api("/api/duplicates/scan", {method: "POST"});
+    output.replaceChildren(el("p", "status", plural(data.groups.length, "duplicate group")));
+    for (const group of data.groups) {
+      const list = el("ul", "status");
+      for (const file of group.files) list.appendChild(el("li", "", file.path));
+      output.appendChild(list);
+    }
+  } catch (e) { output.textContent = e.message; }
+  finally { button.disabled = false; }
+});

@@ -10,6 +10,7 @@ Extras: results can be limited to one folder, folders can be skipped, folders ar
 """
 from __future__ import annotations
 
+import itertools
 import logging
 import os
 import subprocess
@@ -22,7 +23,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, search, semantic, thumbs
+from . import db, search, semantic, thumbs, duplicates, document_semantic
 from .autoscan import AutoScanner
 from .indexer import forget_excluded, forget_folder, sync_folder
 from .scanner import scan_folder
@@ -242,6 +243,13 @@ def api_search(
             try:
                 with db.connect() as conn:
                     hits = semantic.query_hits(conn, q)
+                    docs = (document_semantic.query_hits(conn, q) if
+                            conn.execute("SELECT 1 FROM document_vectors LIMIT 1").fetchone() else [])
+                    if docs:
+                        # Interleave independently calibrated rankings instead of comparing
+                        # text-to-text cosine directly with text-to-image cosine.
+                        hits = [h for pair in itertools.zip_longest(hits, docs)
+                                for h in pair if h is not None]
             except Exception as e:  # a broken model must never break normal search
                 semantic_error = f"{e.__class__.__name__}: {e}"  # not type(e): "type" is a parameter here
                 log.warning("Semantic search failed: %s", semantic_error)
@@ -257,9 +265,11 @@ def api_search(
                     conn, q, hits, mode, type, date_from, date_to, sort, limit, offset, status, folder=folder
                 )
             else:
-                result = search.run_search(
-                    conn, q, type, date_from, date_to, sort, limit, offset, status, folder=folder
-                )
+                if mode == "auto":
+                    result = search.natural_fallback(conn, q, type=type, date_from=date_from, date_to=date_to,
+                                                 sort=sort, limit=limit, offset=offset, status=status, folder=folder)
+                else:
+                    result = search.run_search(conn, q, type, date_from, date_to, sort, limit, offset, status, folder=folder)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     result["semantic_error"] = semantic_error
@@ -298,6 +308,19 @@ def api_semantic_retry():
         n = semantic.retry_failed(conn)
     semantic_worker.start()
     return {"requeued": n}
+
+
+@app.get("/api/duplicates")
+def api_duplicates():
+    with db.connect() as conn:
+        return {"groups": duplicates.groups(conn)}
+
+
+@app.post("/api/duplicates/scan")
+def api_duplicates_scan():
+    with db.connect() as conn:
+        duplicates.backfill(conn)
+        return {"groups": duplicates.groups(conn)}
 
 
 @app.get("/api/files")

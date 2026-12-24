@@ -255,3 +255,77 @@ def run_hybrid_search(
         "semantic": True,
         "results": results,
     }
+
+
+def fuzzy_search(conn, q, **kwargs):
+    """Bounded vocabulary typo correction, only after no exact matches."""
+    from difflib import SequenceMatcher
+    result = run_search(conn, q, **kwargs)
+    if result["total"] or not q or '"' in q:
+        return result
+    corrected = []
+    for token in tokenize(q)[:MAX_TERMS]:
+        term = token.lower()
+        if len(term) < 4 or not term.isascii():
+            corrected.append(token)
+            continue
+        if conn.execute("SELECT 1 FROM files_vocab WHERE term=?", (term,)).fetchone():
+            corrected.append(token)
+            continue
+        candidates = conn.execute(
+            "SELECT term FROM files_vocab WHERE term GLOB ? AND length(term) BETWEEN ? AND ? LIMIT 1000",
+            (term[0] + "*", len(term)-1, len(term)+1),
+        )
+        best = max(((SequenceMatcher(None, term, row[0]).ratio(), row[0]) for row in candidates),
+                   default=(0, term))
+        corrected.append(best[1] if best[0] >= 0.75 else token)
+    fixed = " ".join(corrected)
+    if fixed.lower() == q.strip().lower():
+        return result
+    fallback = run_search(conn, fixed + " ", **kwargs)
+    if fallback["total"]:
+        fallback.update(query=q, corrected_query=fixed)
+        return fallback
+    return result
+
+
+# A deliberately small offline bilingual vocabulary. No translation service or
+# claim of general language understanding. Used only when literal search fails.
+BILINGUAL = {
+    "गणित": "math", "सूत्र": "formula", "परीक्षा": "exam",
+    "बिल": "invoice", "रसीद": "receipt", "नोट्स": "notes",
+    "photo": "फोटो", "formula": "सूत्र", "invoice": "बिल",
+    "receipt": "रसीद", "exam": "परीक्षा", "notes": "नोट्स",
+    "ganit": "math", "sutra": "formula", "pariksha": "exam",
+}
+
+
+def natural_fallback(conn, q, **kwargs):
+    """Literal search first, then common request phrasing/bilingual terms and typos."""
+    result = run_search(conn, q, **kwargs)
+    if result["total"] or not q or '"' in q:
+        return result
+    trimmed = re.sub(r"^(?:please\s+)?(?:show(?: me)?|find(?: me)?|search(?: for)?)\s+", "", q.strip(), flags=re.I)
+    match = re.match(r"^(photos?|pictures?|images?|pdfs?|documents?)\s+(?:of|about|with)\s+(.+)$", trimmed, re.I)
+    params = dict(kwargs)
+    if match:
+        kind = match.group(1).lower()
+        inferred = "image" if kind.startswith(("photo","picture","image")) else "pdf" if kind.startswith("pdf") else "document"
+        if not params.get("type"):
+            params["type"] = inferred
+        trimmed = match.group(2)
+    alternatives = [trimmed]
+    tokens = tokenize(trimmed)
+    for ascii_target in (True, False):
+        translated = " ".join(
+            candidate if candidate.isascii() == ascii_target else t
+            for t in tokens for candidate in [BILINGUAL.get(t.lower(), t)]
+        )
+        if translated != trimmed and translated not in alternatives:
+            alternatives.append(translated)
+    for candidate in alternatives:
+        fallback = fuzzy_search(conn, candidate, **params)
+        if fallback["total"]:
+            fallback.update(query=q, corrected_query=fallback.get("corrected_query", candidate))
+            return fallback
+    return result
