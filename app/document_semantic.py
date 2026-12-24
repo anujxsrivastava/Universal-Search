@@ -6,7 +6,7 @@ feature is deliberately separate from image similarity calibration.
 """
 import threading
 
-from . import db, semantic
+from . import db, semantic, e5
 
 MAX_CHUNKS = 32
 CHUNK_WORDS = 24
@@ -14,14 +14,23 @@ STRIDE = 16
 MIN_SIMILARITY = 0.70
 
 
-def chunks(text):
+def chunks(text, long=False):
     words = text.split()
-    return [" ".join(words[i:i + CHUNK_WORDS]) for i in range(0, len(words), STRIDE)][:MAX_CHUNKS]
+    window, stride = (100, 80) if long else (CHUNK_WORDS, STRIDE)
+    return [" ".join(words[i:i + window]) for i in range(0, len(words), stride)][:MAX_CHUNKS]
+
+
+def ready():
+    return e5.ready() or semantic.ready()
+
+
+def get_embedder():
+    return e5.get_embedder() if e5.ready() else semantic.get_embedder()
 
 
 def embed_pending(stop: threading.Event, embedder=None):
     np = semantic._np()
-    encoder = embedder or semantic.get_embedder()
+    encoder = embedder or get_embedder()
     with db.connect() as conn:
         rows = conn.execute("""SELECT f.id,f.mtime_ns,c.text,c.extracted_at FROM files f
             JOIN content c ON c.file_id=f.id LEFT JOIN document_vectors v ON v.file_id=f.id
@@ -32,7 +41,8 @@ def embed_pending(stop: threading.Event, embedder=None):
             if stop.is_set():
                 return
             try:
-                mat = np.stack([encoder.embed_text(part) for part in chunks(row["text"])]).astype(np.float32)
+                passage = getattr(encoder, "embed_passage", encoder.embed_text)
+                mat = np.stack([passage(part) for part in chunks(row["text"], hasattr(encoder, "embed_passage"))]).astype(np.float32)
                 blob, dim, error = mat.tobytes(), mat.shape[1], None
             except Exception as exc:
                 blob, dim, error = None, 0, str(exc)[:300]
@@ -48,7 +58,7 @@ def embed_pending(stop: threading.Event, embedder=None):
 
 def query_hits(conn, query, embedder=None, allowed=None):
     np = semantic._np()
-    encoder = embedder or semantic.get_embedder()
+    encoder = embedder or get_embedder()
     q = encoder.embed_text(query)
     hits = []
     for row in conn.execute("""SELECT v.file_id,v.vectors,v.dim FROM document_vectors v
@@ -58,6 +68,9 @@ def query_hits(conn, query, embedder=None, allowed=None):
         if (allowed is not None and row["file_id"] not in allowed) or row["dim"] != q.size:
             continue
         score = float((np.frombuffer(row["vectors"], dtype=np.float32).reshape(-1, q.size) @ q).max())
-        if score >= MIN_SIMILARITY:
+        if score >= (0.78 if hasattr(encoder, "embed_passage") else MIN_SIMILARITY):
             hits.append((row["file_id"], score))
-    return sorted(hits, key=lambda h: -h[1])[:semantic.TOP_K]
+    ranked = sorted(hits, key=lambda h: -h[1])
+    if ranked and hasattr(encoder, "embed_passage"):
+        ranked = [h for h in ranked if h[1] >= ranked[0][1] - 0.08]
+    return ranked[:semantic.TOP_K]

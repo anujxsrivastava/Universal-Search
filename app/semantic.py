@@ -515,7 +515,8 @@ def embed_pending(stop: threading.Event | None = None, on_file=None, embedder=No
 def retry_failed(conn) -> int:
     with conn:
         cur = conn.execute("DELETE FROM embeddings WHERE vector IS NULL AND error NOT LIKE 'unreadable:%'")
-    return cur.rowcount
+        docs = conn.execute("DELETE FROM document_vectors WHERE vectors IS NULL AND error IS NOT NULL")
+    return cur.rowcount + docs.rowcount
 
 
 class SemanticWorker:
@@ -533,7 +534,8 @@ class SemanticWorker:
 
     def start(self) -> bool:
         with self._lock:
-            if self.running or not ready():
+            from . import document_semantic
+            if self.running or not document_semantic.ready():
                 return False
             self._stop.clear()
             self._last_error = None
@@ -553,9 +555,12 @@ class SemanticWorker:
 
     def _run(self) -> None:
         try:
-            embed_pending(self._stop, lambda n: setattr(self, "_current", n), busy=self._busy)
-            if not self._stop.is_set():
-                from . import document_semantic
+            from . import document_semantic
+            if ready():
+                embed_pending(self._stop, lambda n: setattr(self, "_current", n), busy=self._busy)
+            while self._busy and self._busy() and not self._stop.wait(1):
+                pass
+            if not self._stop.is_set() and document_semantic.ready():
                 document_semantic.embed_pending(self._stop)
         except Exception as e:
             self._last_error = f"{type(e).__name__}: {e}"
@@ -566,10 +571,18 @@ class SemanticWorker:
     def status(self) -> dict:
         variant = current_variant()
         model = _override.model_id if _override is not None else model_id(variant)
+        from . import e5
+        doc_model = e5.MODEL_ID if e5.ready() else model
         with db.connect() as conn:
             c = counts(conn, model)
             c["documents_embedded"] = conn.execute(
-                "SELECT count(*) FROM document_vectors WHERE model=? AND vectors IS NOT NULL", (model,)
+                "SELECT count(*) FROM document_vectors WHERE model=? AND vectors IS NOT NULL", (doc_model,)
+            ).fetchone()[0]
+            c["documents_failed"] = conn.execute(
+                "SELECT count(*) FROM document_vectors WHERE model=? AND vectors IS NULL", (doc_model,)
+            ).fetchone()[0]
+            c["documents_total"] = conn.execute(
+                "SELECT count(*) FROM files f JOIN content c ON c.file_id=f.id WHERE f.type IN ('document','pdf') AND length(trim(c.text))>0"
             ).fetchone()[0]
         return {
             "variant": variant,
@@ -577,6 +590,7 @@ class SemanticWorker:
             "installed": is_installed(variant),
             "missing_packages": missing_packages(),
             "ready": ready(),
+            "document_model": e5.status(),
             "download": downloader.status(),
             "running": self.running,
             "pausing": self.running and self._stop.is_set(),

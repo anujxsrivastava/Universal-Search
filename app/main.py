@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse, Response, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, search, semantic, thumbs, duplicates, document_semantic
+from . import db, search, semantic, thumbs, duplicates, document_semantic, e5
 from .autoscan import AutoScanner
 from .monitor import Monitor
 from .indexer import forget_excluded, forget_folder, sync_folder
@@ -308,14 +308,14 @@ def api_search(
     hits = None
     semantic_error = None
     if q.strip() and mode != "keyword":
-        if semantic.ready():
+        if document_semantic.ready():
             try:
                 with db.connect() as conn:
                     where, args = search._filter_clauses(type, date_from, date_to, status, folder)
                     allowed = ({r[0] for r in conn.execute(
                         "SELECT f.id FROM files f WHERE " + " AND ".join(where), args
                     )} if where else None)
-                    hits = semantic.query_hits(conn, q, allowed=allowed)
+                    hits = semantic.query_hits(conn, q, allowed=allowed) if semantic.ready() else []
                     docs = (document_semantic.query_hits(conn, q, allowed=allowed) if
                             conn.execute("SELECT 1 FROM document_vectors LIMIT 1").fetchone() else [])
                     if docs:
@@ -365,10 +365,16 @@ def api_semantic_download():
     return semantic_worker.status()
 
 
+@app.post("/api/semantic/document/download")
+def api_document_download():
+    e5.start_download()
+    return e5.status()
+
+
 @app.post("/api/semantic/start")
 def api_semantic_start():
-    if not semantic.ready():
-        raise HTTPException(status_code=400, detail="Download the model and install the packages first.")
+    if not document_semantic.ready():
+        raise HTTPException(status_code=400, detail="Download a model and install the packages first.")
     semantic_worker.start()
     return semantic_worker.status()
 

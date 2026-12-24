@@ -685,14 +685,18 @@ function renderSemantic(s) {
 
   $("semDownloadBtn").hidden = s.installed || d.running;
   $("semDownloadBtn").textContent = d.error ? "Resume download" : `Download model (~${s.approx_mb || 600} MB)`;
-  $("semStartBtn").hidden = !s.ready || s.running || settled >= s.images;
+  const doc = s.document_model || {};
+  $("docDownloadBtn").hidden = doc.ready || doc.downloading;
+  $("docModelStatus").textContent = doc.downloading ? "Downloading document model…" : doc.error || (doc.ready ? "Multilingual document model available." : "");
+  $("semStartBtn").hidden = !(s.ready || doc.ready) || s.running || (settled >= s.images && s.documents_embedded >= s.documents_total);
   $("semStartBtn").textContent = settled > 0 ? "Resume" : "Start";
   $("semPauseBtn").hidden = !s.running;
   $("semPauseBtn").disabled = Boolean(s.pausing);
-  $("semRetryBtn").hidden = !s.ready || s.running || s.failed === 0;
+  $("semRetryBtn").hidden = !(s.ready || doc.ready) || s.running || (s.failed === 0 && !s.documents_failed);
 
-  state.modeAvailable = Boolean(s.ready && (s.embedded > 0 || s.documents_embedded > 0));
-  if (s.documents_embedded) $("semStatus").textContent += " · " + plural(s.documents_embedded, "document") + " indexed (experimental)";
+  state.modeAvailable = Boolean((s.ready || doc.ready) && (s.embedded > 0 || s.documents_embedded > 0));
+  if (s.documents_embedded) $("semStatus").textContent += " · " + plural(s.documents_embedded, "document") + " indexed" + (doc.ready ? " with E5" : " (experimental CLIP)");
+  if (s.documents_failed) $("semStatus").textContent += " · " + plural(s.documents_failed, "document") + " failed";
   $("modeRow").hidden = !state.modeAvailable;
 
   renderStats();
@@ -704,7 +708,7 @@ async function refreshSemantic() {
   try {
     const s = await api("/api/semantic/status");
     renderSemantic(s);
-    const busy = s.running || s.download.running;
+    const busy = s.running || s.download.running || s.document_model?.downloading;
     if (!busy && semWasBusy) await runSearch(true); // new image data: refresh this page
     semWasBusy = busy;
     semTimer = setTimeout(refreshSemantic, busy ? 1500 : 30000);
@@ -1002,3 +1006,5 @@ $("watchFiles").addEventListener("change", async () => {
   try { await api("/api/settings/watch?enabled=" + $("watchFiles").checked, {method: "POST"}); }
   catch (e) { toast(e.message, true); }
 });
+
+$("docDownloadBtn").addEventListener("click", () => semAction("/api/semantic/document/download"));
