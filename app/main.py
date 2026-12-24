@@ -25,6 +25,7 @@ from pydantic import BaseModel
 
 from . import db, search, semantic, thumbs, duplicates, document_semantic
 from .autoscan import AutoScanner
+from .monitor import Monitor
 from .indexer import forget_excluded, forget_folder, sync_folder
 from .scanner import scan_folder
 from .worker import IndexWorker, retry_failed
@@ -59,13 +60,28 @@ def _autoscan_settings() -> tuple[bool, float]:
 autoscanner = AutoScanner(run=lambda: _rescan_all(), load=_autoscan_settings)
 
 
+def _watch_roots():
+    with db.connect() as conn:
+        return [r["path"] for r in db.list_roots(conn) if os.path.isdir(r["path"])]
+
+
+def _watch_enabled():
+    with db.connect() as conn:
+        return bool(db.get_setting(conn, "watch_files", False))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     autoscanner.start()
+    monitor = Monitor(_watch_roots, _rescan_all, _watch_enabled)
+    monitor.start()
     try:
         yield
     finally:
+        monitor.stop()
         autoscanner.stop()
+        worker.stop_and_wait(5)
+        semantic_worker.stop_and_wait(5)
 
 
 app = FastAPI(title="AI Universal Personal Search", lifespan=lifespan)
@@ -190,7 +206,8 @@ def api_settings():
     with db.connect() as conn:
         exclude = db.get_setting(conn, "exclude", [])
         auto = db.get_setting(conn, "autoscan", DEFAULT_AUTOSCAN)
-    return {"exclude": exclude, "autoscan": {**DEFAULT_AUTOSCAN, **auto, **autoscanner.status()}}
+        watch = db.get_setting(conn, "watch_files", False)
+    return {"watch_files": watch, "exclude": exclude, "autoscan": {**DEFAULT_AUTOSCAN, **auto, **autoscanner.status()}}
 
 
 @app.post("/api/settings/exclude")
@@ -220,6 +237,13 @@ def api_settings_autoscan(req: AutoScanRequest):
     with db.connect() as conn:
         db.set_setting(conn, "autoscan", {"enabled": req.enabled, "minutes": req.minutes})
     return {"enabled": req.enabled, "minutes": req.minutes}
+
+
+@app.post("/api/settings/watch")
+def api_settings_watch(enabled: bool):
+    with db.connect() as conn:
+        db.set_setting(conn, "watch_files", enabled)
+    return {"enabled": enabled}
 
 
 @app.get("/api/search")

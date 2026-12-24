@@ -133,6 +133,11 @@ def process_pending(
                     if on_file:
                         on_file(os.path.basename(row["path"]))
                     counts[process_one(conn, row, engine)] += 1
+                    if os.environ.get("UNIVERSAL_SEARCH_LOW_RESOURCE") == "1":
+                        if stop:
+                            stop.wait(0.05)
+                        else:
+                            time.sleep(0.05)
                 continue
             if not wait_for_retries:
                 break

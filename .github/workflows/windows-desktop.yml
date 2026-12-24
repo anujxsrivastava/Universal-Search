@@ -1,0 +1,42 @@
+name: Windows desktop build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'app/**'
+      - 'desktop/**'
+      - 'static/**'
+      - 'requirements*.txt'
+      - '.github/workflows/windows-desktop.yml'
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build Windows package
+        shell: pwsh
+        run: ./desktop/build.ps1
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup install failed" }
+          }
+          & $iscc desktop/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
+          Get-FileHash dist/UniversalSearch-Setup.exe -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UniversalSearch-Windows-installer
+          path: dist/UniversalSearch-Setup.exe
+          if-no-files-found: error

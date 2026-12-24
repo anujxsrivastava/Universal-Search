@@ -9,3 +9,8 @@ venv/
 
 # local search index (never commit personal data)
 data/
+
+# local desktop build outputs
+dist/
+build/
+*.spec

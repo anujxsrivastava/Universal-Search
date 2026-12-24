@@ -1,0 +1,8 @@
+-r requirements.txt
+pywebview>=5
+pystray>=0.19
+watchdog>=4
+pyinstaller>=6
+-r requirements-ocr.txt
+-r requirements-semantic.txt
+-r requirements-heic.txt

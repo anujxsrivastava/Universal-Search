@@ -744,6 +744,7 @@ async function loadSettings() {
   try {
     const s = await api("/api/settings");
     renderExcludes(s.exclude);
+    $("watchFiles").checked = Boolean(s.watch_files);
     autoscanInfo = s.autoscan;
     $("autoEnabled").checked = s.autoscan.enabled;
     $("autoMinutes").value = s.autoscan.minutes;
@@ -980,4 +981,22 @@ $("duplicateScan").addEventListener("click", async () => {
     }
   } catch (e) { output.textContent = e.message; }
   finally { button.disabled = false; }
+});
+
+window.addEventListener("pywebviewready", async () => {
+  $("browseFolder").hidden = false;
+  $("browseFolder").addEventListener("click", async () => {
+    const folder = await window.pywebview.api.choose_folder();
+    if (folder) $("folder").value = folder;
+  });
+  const roots = await api("/api/roots");
+  if (!roots.roots.length) {
+    $("manage").open = true;
+    $("status").textContent = "First setup: choose a folder using Browse, then select Add & scan. Only selected folders are indexed.";
+    $("browseFolder").focus();
+  }
+});
+$("watchFiles").addEventListener("change", async () => {
+  try { await api("/api/settings/watch?enabled=" + $("watchFiles").checked, {method: "POST"}); }
+  catch (e) { toast(e.message, true); }
 });

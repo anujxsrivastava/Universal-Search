@@ -111,6 +111,7 @@
           <div id="roots" class="roots"></div>
           <div class="row add-folder">
             <input id="folder" type="text" placeholder="Add a folder, e.g. C:\Users\You\Pictures" aria-label="Folder path to add">
+            <button id="browseFolder" class="secondary" type="button" hidden>Browse…</button>
             <button id="scanBtn" class="primary" type="button">Add &amp; scan</button>
           </div>
           <p id="status" class="status"></p>
@@ -166,6 +167,7 @@
             <span class="faint">min</span>
           </div>
           <p id="autoStatus" class="status"></p>
+          <label class="check"><input id="watchFiles" type="checkbox"> Watch selected folders for changes (desktop)</label>
 
           <h3>Skip folders</h3>
           <p class="status">By name (e.g. node_modules) or full path. Already indexed files there are removed from the index; files on disk are never touched.</p>
