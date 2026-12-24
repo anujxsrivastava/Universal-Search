@@ -2,4 +2,4 @@
 # onnxruntime is probably already installed by the OCR requirements.
 numpy
 onnxruntime
-tokenizers
+tokenizers>=0.20,<1

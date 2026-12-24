@@ -106,8 +106,36 @@ def evaluate(folder, output):
                             "top10_unknown": known.count(None), "verified_positives": positives,
                             "retrieved_verified_positives": sum(manifest[i]["verified_labels"].get(cls) == 1 for i in chosen),
                             "retrieved": len(chosen)}
+        # Real text-to-text encoder smoke on original paraphrase fixtures.
+        # This measures ranking, not a comprehensive document quality benchmark.
+        documents = {
+            "invoice": "Amount due thirty rupees. Supplier issued a bill for vehicle spare parts.",
+            "exam": "Study trigonometry and algebra before the entrance examination.",
+            "trip": "Train ticket reservation for the journey to Jaipur.",
+            "health": "Appointment scheduled for a routine dental cleaning.",
+            "meeting": "Minutes from the team discussion about the software release.",
+            "hindi": "गणित परीक्षा की तैयारी और सूत्र अभ्यास",
+        }
+        queries = {
+            "invoice": "supplier payment receipt",
+            "exam": "math entrance test preparation",
+            "trip": "railway travel booking",
+            "health": "dentist appointment",
+            "meeting": "work discussion notes",
+            "hindi": "गणित परीक्षा",
+        }
+        doc_ids = list(documents)
+        doc_matrix = np.vstack([encoder.embed_text(documents[i]) for i in doc_ids])
+        doc_results = {}
+        for expected, query in queries.items():
+            scores = doc_matrix @ encoder.embed_text(query)
+            order = np.argsort(-scores)
+            doc_results[expected] = {"query": query, "top": doc_ids[int(order[0])],
+                                    "expected_rank": list(order).index(doc_ids.index(expected)) + 1,
+                                    "top_score": float(scores[order[0]])}
         report = {"model": encoder.model_id, "photos": len(manifest),
-                  "seconds": time.perf_counter() - start, "queries": results}
+                  "seconds": time.perf_counter() - start, "queries": results,
+                  "document_paraphrase_smoke": doc_results}
     output.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
 
