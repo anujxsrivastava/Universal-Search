@@ -999,7 +999,22 @@ window.addEventListener("pywebviewready", async () => {
   if (!roots.roots.length) {
     $("manage").open = true;
     $("status").textContent = "First setup: choose a folder using Browse, then select Add & scan. Only selected folders are indexed.";
-    $("browseFolder").focus();
+    $("setupDialog").showModal();
+    let chosen = "";
+    $("setupChoose").onclick = async () => {
+      const folder = await window.pywebview.api.choose_folder();
+      if (folder) {
+        chosen = folder;
+        $("setupPath").textContent = folder;
+        $("setupIndex").disabled = false;
+      }
+    };
+    $("setupSkip").onclick = () => $("setupDialog").close();
+    $("setupIndex").onclick = () => {
+      $("setupDialog").close();
+      $("folder").value = chosen;
+      scanFolder(chosen);
+    };
   }
 });
 $("watchFiles").addEventListener("change", async () => {

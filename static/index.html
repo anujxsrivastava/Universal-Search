@@ -193,6 +193,20 @@
     </details>
   </main>
 
+  <dialog id="setupDialog">
+    <div class="dialog-head"><strong>Set up Universal Search</strong></div>
+    <p class="status">Choose one folder to start. Your files stay on this computer, and you can add or remove folders later.</p>
+    <div class="row">
+      <button id="setupChoose" class="secondary" type="button">Choose folder…</button>
+      <span id="setupPath" class="status">No folder chosen</span>
+    </div>
+    <p class="status">Text extraction starts after you select Index folder. OCR and meaning models can be configured separately.</p>
+    <div class="row">
+      <button id="setupSkip" class="secondary" type="button">Set up later</button>
+      <button id="setupIndex" class="primary" type="button" disabled>Index folder</button>
+    </div>
+  </dialog>
+
   <dialog id="textDialog">
     <div class="dialog-head">
       <strong id="dlgTitle"></strong>

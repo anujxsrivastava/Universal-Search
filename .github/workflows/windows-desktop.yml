@@ -35,6 +35,22 @@ jobs:
           & $iscc desktop/installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
           Get-FileHash dist/UniversalSearch-Setup.exe -Algorithm SHA256 | Format-List
+      - name: Clean install and frozen runtime smoke
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP "UniversalSearch-installed"
+          $installer = Start-Process -FilePath "dist/UniversalSearch-Setup.exe" -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$dest`"") -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Installer exited with $($installer.ExitCode)" }
+          $out = Join-Path $env:RUNNER_TEMP "universal-search-smoke.json"
+          $proc = Start-Process -FilePath (Join-Path $dest "UniversalSearch.exe") -ArgumentList @("--self-test", "`"$out`"") -PassThru
+          if (-not $proc.WaitForExit(120000)) {
+            Stop-Process -Id $proc.Id -Force
+            throw "Frozen engine self-test timed out"
+          }
+          if ($proc.ExitCode -ne 0 -or -not (Test-Path $out)) { throw "Installed engine self-test failed" }
+          $report = Get-Content $out -Raw | ConvertFrom-Json
+          if ($report.status -ne "passed" -or $report.matches -ne 1) { throw "Unexpected runtime result" }
+          Get-Content $out -Raw
       - uses: actions/upload-artifact@v4
         with:
           name: UniversalSearch-Windows-installer

@@ -1,5 +1,7 @@
 """Windows native window and per-user background mode (no service or admin rights)."""
 import argparse
+import json
+import tempfile
 import ctypes
 import os
 import socket
@@ -28,13 +30,43 @@ def hotkey_loop(show, stop):
         user32.UnregisterHotKey(None, 1)
 
 
+def self_test(output):
+    """Exercise the installed frozen engine without opening a GUI or private folder."""
+    from app import db, search, worker
+    from app.indexer import sync_folder
+    from app.scanner import scan_folder
+    from app.main import app
+    import pypdfium2
+    import onnxruntime
+    import tokenizers
+    import webview
+    import pystray
+    import watchdog.observers
+    with tempfile.TemporaryDirectory(prefix="UniversalSearch-smoke-") as tmp:
+        root = Path(tmp) / "fixtures"
+        root.mkdir()
+        os.environ["UNIVERSAL_SEARCH_DB"] = str(Path(tmp) / "index.db")
+        (root / "search.txt").write_text("offline installer smoke test", encoding="utf-8")
+        with db.connect() as conn:
+            assert sync_folder(conn, scan_folder(root))["added"] == 1
+        assert worker.process_pending(engine=None)["done"] == 1
+        with db.connect() as conn:
+            assert search.run_search(conn, "installer ")["total"] == 1
+        assert app.title
+    Path(output).write_text(json.dumps({"status": "passed", "indexed": 1, "matches": 1}), encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--background", action="store_true", help="Keep indexing in the tray when the window closes")
     parser.add_argument("--low-resource", action="store_true", help="Throttle text indexing and limit ONNX threads")
+    parser.add_argument("--self-test", metavar="JSON_PATH", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.name != "nt":
         raise SystemExit("The desktop launcher requires Windows. Use run.bat or uvicorn for the web prototype.")
+    if args.self_test:
+        self_test(args.self_test)
+        return
     base = data_directory()
     base.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("UNIVERSAL_SEARCH_DB", str(base / "index.db"))
