@@ -213,18 +213,22 @@ def extract_pdf(path: str, engine) -> Extraction:
                     parts.append(txt)
                     text_pages += 1
                 elif engine is None:
+                    if txt.strip():
+                        parts.append(txt)
+                        text_pages += 1
                     missing_pages += 1
                 elif ocr_pages >= MAX_OCR_PAGES:
                     note = f"OCR limited to the first {MAX_OCR_PAGES} scanned pages"
                 else:
                     img = page.render(scale=OCR_RENDER_SCALE).to_pil()
-                    parts.append(engine.read(_prepare_image(img)))
+                    recognised = engine.read(_prepare_image(img))
+                    parts.append(recognised if recognised.strip() else txt)
                     ocr_pages += 1
             finally:
                 page.close()
         if total > MAX_PDF_PAGES:
             note = f"Only the first {MAX_PDF_PAGES} of {total} pages were read"
-        needs_ocr = engine is None and missing_pages > 0 and text_pages == 0
+        needs_ocr = engine is None and missing_pages > 0
         if engine is None and missing_pages > 0 and text_pages > 0:
             note = f"{missing_pages} page(s) have no text layer; install an OCR engine to read them"
         method = "pdf-text" if ocr_pages == 0 else ("pdf-ocr" if text_pages == 0 else "pdf-mixed")

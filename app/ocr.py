@@ -6,10 +6,12 @@ Set OCR_LANG (default "eng") to change the Tesseract language.
 """
 from __future__ import annotations
 
+import io
 import logging
 import os
 import shutil
 import threading
+import subprocess
 from typing import Callable
 
 log = logging.getLogger("universal_search")
@@ -81,23 +83,33 @@ def _load_rapidocr() -> Engine | None:
 
 
 def _load_tesseract() -> Engine | None:
-    try:
-        import pytesseract
-    except ImportError:
-        return None
     cmd = os.environ.get("TESSERACT_CMD") or shutil.which("tesseract")
     if not cmd:
         cmd = next((p for p in WINDOWS_TESSERACT_PATHS if os.path.isfile(p)), None)
     if not cmd:
         return None
-    pytesseract.pytesseract.tesseract_cmd = cmd
-    try:
-        pytesseract.get_tesseract_version()
-    except Exception:
-        log.exception("Tesseract found at %s but could not be run", cmd)
-        return None
     lang = os.environ.get("OCR_LANG", "eng")
-    return Engine("tesseract", lambda img: pytesseract.image_to_string(img, lang=lang, timeout=180))
+    try:
+        result = subprocess.run([cmd, "--list-langs"], capture_output=True, text=True,
+                                timeout=15, check=True)
+        installed = set(result.stdout.splitlines())
+        if not set(lang.split("+")).issubset(installed):
+            log.warning("Tesseract language data missing for %s", lang)
+            return None
+    except (OSError, subprocess.SubprocessError):
+        log.exception("Tesseract found but could not be run")
+        return None
+
+    def read(img):
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        result = subprocess.run([cmd, "stdin", "stdout", "-l", lang],
+                                input=buf.getvalue(), capture_output=True, timeout=180)
+        if result.returncode:
+            raise RuntimeError(result.stderr.decode("utf-8", "replace")[:500])
+        return result.stdout.decode("utf-8", "replace")
+
+    return Engine("tesseract", read)
 
 
 _LOADERS = {"rapidocr": _load_rapidocr, "tesseract": _load_tesseract}

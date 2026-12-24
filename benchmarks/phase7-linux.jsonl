@@ -1,0 +1,4 @@
+{"platform": "Linux-6.18.64-x86_64-with-glibc2.41", "python": "3.12.16"}
+{"files": 1000, "scan_seconds": 0.052, "extraction_seconds": 0.194, "rescan_seconds": 0.015, "cpu_seconds": 0.358, "search_p50_ms": 0.066, "search_p95_ms": 1.524, "rss_before_mb": 17.2, "rss_after_mb": 20.01}
+{"files": 10000, "scan_seconds": 0.468, "extraction_seconds": 2.072, "rescan_seconds": 0.179, "cpu_seconds": 2.727, "search_p50_ms": 0.077, "search_p95_ms": 0.291, "rss_before_mb": 20.55, "rss_after_mb": 24.88}
+{"files": 50000, "scan_seconds": 2.131, "extraction_seconds": 20.36, "rescan_seconds": 1.006, "cpu_seconds": 23.487, "search_p50_ms": 0.134, "search_p95_ms": 0.466, "rss_before_mb": 24.15, "rss_after_mb": 28.17}
