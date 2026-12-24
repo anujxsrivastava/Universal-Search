@@ -19,6 +19,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 from . import db, extractors, ocr
+from .scanner import safe_indexed_path
 
 log = logging.getLogger("universal_search")
 
@@ -84,7 +85,7 @@ def _schedule_retry(conn: sqlite3.Connection, row, attempts: int, error: str) ->
 def process_one(conn: sqlite3.Connection, row, engine) -> str:
     status, ex, error, note = "done", None, None, None
     try:
-        if not os.path.isfile(row["path"]):
+        if not safe_indexed_path(row["path"]):
             raise FileNotFoundError("file no longer exists (rescan its folder to update the index)")
         ex = extractors.extract(row["path"], row["type"], row["ext"], engine)
         if ex.needs_ocr:

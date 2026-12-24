@@ -2,10 +2,11 @@
 import hashlib
 import os
 from collections import defaultdict
+from .scanner import safe_indexed_path
 
 
 def file_hash(path, expected_mtime):
-    if os.path.islink(path):
+    if not safe_indexed_path(path):
         return None
     stat = os.stat(path)
     if stat.st_mtime_ns != expected_mtime:

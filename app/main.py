@@ -15,11 +15,14 @@ import logging
 import os
 import subprocess
 import sys
+import threading
+from functools import wraps
+from urllib.parse import urlsplit
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, Response
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, Response, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -27,7 +30,7 @@ from . import db, search, semantic, thumbs, duplicates, document_semantic
 from .autoscan import AutoScanner
 from .monitor import Monitor
 from .indexer import forget_excluded, forget_folder, sync_folder
-from .scanner import scan_folder
+from .scanner import scan_folder, safe_indexed_path
 from .worker import IndexWorker, retry_failed
 
 log = logging.getLogger("universal_search")
@@ -85,6 +88,44 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="AI Universal Personal Search", lifespan=lifespan)
+_loopback_hosts = {"127.0.0.1", "localhost", "::1"}
+_scan_lock = threading.RLock()
+
+
+def serialized(fn):
+    @wraps(fn)
+    def locked(*args, **kwargs):
+        with _scan_lock:
+            return fn(*args, **kwargs)
+    return locked
+
+
+@app.middleware("http")
+async def local_requests(request: Request, call_next):
+    # Host validation mitigates DNS rebinding. Non-simple mutation header and
+    # same-origin checks protect browser requests from other websites.
+    host = request.headers.get("host", "")
+    try:
+        hostname = urlsplit("//" + host).hostname
+    except ValueError:
+        hostname = None
+    if hostname not in _loopback_hosts:
+        return JSONResponse({"detail": "Only local loopback requests are allowed"}, status_code=403)
+    origin = request.headers.get("origin")
+    if origin and origin != f"{request.url.scheme}://{host}":
+        return JSONResponse({"detail": "Cross-origin requests are blocked"}, status_code=403)
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        return JSONResponse({"detail": "Cross-site requests are blocked"}, status_code=403)
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
+        if request.headers.get("x-universal-search") != "1":
+            return JSONResponse({"detail": "Local application request header required"}, status_code=403)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 class ScanRequest(BaseModel):
@@ -107,7 +148,7 @@ def _indexed_file(path: str, must_exist: bool = True):
         row = db.find_file(conn, path)
     if row is None:
         raise HTTPException(status_code=404, detail="File is not in the index")
-    if must_exist and not os.path.isfile(row["path"]):
+    if must_exist and not safe_indexed_path(row["path"]):
         raise HTTPException(
             status_code=404,
             detail="This file no longer exists on disk (or its drive is unplugged). Rescan its folder to update the index.",
@@ -120,6 +161,7 @@ def _excluded() -> list[str]:
         return list(db.get_setting(conn, "exclude", []))
 
 
+@serialized
 def _scan_and_sync(folder: str, exclude: list[str] | None = None) -> dict:
     try:
         result = scan_folder(folder, _excluded() if exclude is None else exclude)
@@ -131,6 +173,7 @@ def _scan_and_sync(folder: str, exclude: list[str] | None = None) -> dict:
     return summary
 
 
+@serialized
 def _rescan_all() -> list[dict]:
     """Rescan every known folder. Folders that are unavailable (unplugged drive) are left untouched."""
     with db.connect() as conn:
@@ -193,6 +236,7 @@ def api_roots():
 
 
 @app.post("/api/roots/remove")
+@serialized
 def api_roots_remove(req: ScanRequest):
     """Stop indexing a folder and forget everything indexed under it. Files on disk are untouched."""
     with db.connect() as conn:
@@ -211,6 +255,7 @@ def api_settings():
 
 
 @app.post("/api/settings/exclude")
+@serialized
 def api_settings_exclude(req: ExcludeRequest):
     """Add or remove a 'skip this folder' rule (a folder name like node_modules, or a full path)."""
     removed = 0
@@ -266,14 +311,22 @@ def api_search(
         if semantic.ready():
             try:
                 with db.connect() as conn:
-                    hits = semantic.query_hits(conn, q)
-                    docs = (document_semantic.query_hits(conn, q) if
+                    where, args = search._filter_clauses(type, date_from, date_to, status, folder)
+                    allowed = ({r[0] for r in conn.execute(
+                        "SELECT f.id FROM files f WHERE " + " AND ".join(where), args
+                    )} if where else None)
+                    hits = semantic.query_hits(conn, q, allowed=allowed)
+                    docs = (document_semantic.query_hits(conn, q, allowed=allowed) if
                             conn.execute("SELECT 1 FROM document_vectors LIMIT 1").fetchone() else [])
                     if docs:
                         # Interleave independently calibrated rankings instead of comparing
                         # text-to-text cosine directly with text-to-image cosine.
                         hits = [h for pair in itertools.zip_longest(hits, docs)
                                 for h in pair if h is not None]
+            except ValueError as e:
+                if "date" in str(e).lower():
+                    raise HTTPException(status_code=400, detail=str(e))
+                semantic_error = f"{e.__class__.__name__}: {e}"
             except Exception as e:  # a broken model must never break normal search
                 semantic_error = f"{e.__class__.__name__}: {e}"  # not type(e): "type" is a parameter here
                 log.warning("Semantic search failed: %s", semantic_error)
@@ -386,6 +439,7 @@ def api_index_retry():
 
 
 @app.post("/api/index/reset")
+@serialized
 def api_index_reset():
     """Delete the whole search index and all previews. Original files are never touched."""
     if not (worker.stop_and_wait(60) and semantic_worker.stop_and_wait(60)):

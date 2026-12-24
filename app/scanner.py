@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +18,22 @@ SKIP_DIRS = {
     "node_modules", "__pycache__", "site-packages", "venv", ".venv",
     "$recycle.bin", "system volume information",
 }
+
+
+def is_link_or_reparse(path):
+    """Do not follow symlinks or Windows junctions/reparse points."""
+    try:
+        info = os.lstat(path)
+        return stat.S_ISLNK(info.st_mode) or bool(
+            getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        )
+    except OSError:
+        return True
+
+
+def safe_indexed_path(path):
+    p = Path(path)
+    return p.is_file() and not any(is_link_or_reparse(part) for part in (p, *p.parents))
 
 
 def file_type(ext: str) -> str:
@@ -100,6 +117,7 @@ def scan_folder(root: str | Path, exclude=()) -> ScanResult:
             if not d.startswith(".")
             and d.lower() not in SKIP_DIRS
             and d.lower() not in skip_names
+            and not is_link_or_reparse(Path(dirpath) / d)
             and not (path_key(os.path.join(dirpath, d)) + os.sep).startswith(skip_paths)
         ]
         for fname in filenames:
@@ -108,7 +126,11 @@ def scan_folder(root: str | Path, exclude=()) -> ScanResult:
                 continue
             full = Path(dirpath) / fname
             try:
+                if is_link_or_reparse(full):
+                    continue
                 st = full.stat()
+                if not stat.S_ISREG(st.st_mode):
+                    continue
             except OSError:
                 continue  # unreadable or deleted mid-scan
             if st.st_size == 0:

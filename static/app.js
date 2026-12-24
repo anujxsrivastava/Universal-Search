@@ -47,7 +47,9 @@ let toastTimer = null;
 /* ---------- helpers ---------- */
 
 async function api(path, options) {
-  const res = await fetch(path, options);
+  const headers = new Headers(options?.headers || {});
+  if (options?.method && options.method !== "GET") headers.set("X-Universal-Search", "1");
+  const res = await fetch(path, {...options, headers});
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail || res.statusText);
   return data;

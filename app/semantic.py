@@ -425,11 +425,14 @@ def _matrix(conn, model: str):
     return ids, mat
 
 
-def query_hits(conn, text: str, embedder=None, limit: int | None = None) -> list[tuple[int, float]]:
+def query_hits(conn, text: str, embedder=None, limit: int | None = None, allowed=None) -> list[tuple[int, float]]:
     """Images that look like `text`: [(file_id, similarity)], best first. Empty if nothing is close enough."""
     np = _np()
     embedder = embedder or get_embedder()
     ids, mat = _matrix(conn, embedder.model_id)
+    if allowed is not None:
+        mask = np.array([int(i) in allowed for i in ids], dtype=bool)
+        ids, mat = ids[mask], mat[mask]
     if len(ids) == 0:
         return []
     q = embedder.embed_text(text)
@@ -458,8 +461,11 @@ def embed_one(conn, embedder, row) -> bool:
 
     from . import extractors
     from .extractors import _prepare_image
+    from .scanner import safe_indexed_path
 
     try:
+        if not safe_indexed_path(row["path"]):
+            raise ValueError("File is missing or linked outside the indexed location")
         if row["ext"].lower() in (".heic", ".heif") and not extractors.heic_supported():
             raise ValueError("HEIC images need an extra package: pip install pillow-heif")
         with Image.open(row["path"]) as img:
